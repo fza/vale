@@ -1,10 +1,13 @@
 # SDD configuration
 # See https://github.com/networkteam/sdd for documentation.
 
-# The sdd project holding this repository's graph: the folder holding its
-# .sdd/, relative to this repository's root. Every project setting lives
-# there; this file carries only project_dir, skill_scope and supported_agents.
-project_dir: ../vale-sdd
+# The repository holding this repository's graph. sdd reads and writes it
+# through a clone of its own; `sdd repo path github.com/fza/vale-sdd` prints where.
+graph_repo: github.com/fza/vale-sdd
+
+# The graph in the checkout of the graph repository beside this repository,
+# for sdd builds without graph_repo. sdd with graph_repo ignores it.
+graph_dir: ../vale-sdd/graph
 
 # Skill installation scope — where `sdd init` extracts the agent skill
 # bundle. `user` installs into the user-global directory (e.g.
