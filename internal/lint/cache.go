@@ -181,6 +181,16 @@ func cacheSalt(cfg *core.Config, version string) ([]byte, error) {
 		fmt.Fprintf(h, "styles %x\n", treeHash)
 	}
 
+	// A grammar decides which text of a code file is read, and one missing
+	// from the StylesPath is read from this directory instead.
+	if dir := os.Getenv(grammarsPathEnv); dir != "" {
+		treeHash, treeErr := hashTree(dir)
+		if treeErr != nil {
+			return nil, treeErr
+		}
+		fmt.Fprintf(h, "grammars %x\n", treeHash)
+	}
+
 	return h.Sum(nil), nil
 }
 

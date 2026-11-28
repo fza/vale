@@ -355,6 +355,27 @@ func TestSaltTracksWhatChangesTheAlerts(t *testing.T) {
 	}
 }
 
+// A grammar read from the directory VALE_GRAMMARS_PATH names decides how a
+// code file is read, as one installed in the StylesPath does, so that
+// directory is part of the salt.
+func TestGrammarsPathIsInTheSalt(t *testing.T) {
+	f := newCacheFixture(t)
+	grammars := t.TempDir()
+	unset := f.saltFor(func(_ *core.Config) {})
+
+	t.Setenv(grammarsPathEnv, grammars)
+	f.write(grammars, "go.wasm", "first build")
+	first := f.saltFor(func(_ *core.Config) {})
+	if first == unset {
+		t.Error("setting the grammars directory must change the salt")
+	}
+
+	f.write(grammars, "go.wasm", "second build")
+	if f.saltFor(func(_ *core.Config) {}) == first {
+		t.Error("replacing a grammar in the grammars directory must change the salt")
+	}
+}
+
 // Flags are not part of the marshalled configuration, so each one has to be
 // accounted for by hand. A flag added without a decision fails here rather
 // than silently serving an answer it should have invalidated.

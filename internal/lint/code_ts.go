@@ -20,6 +20,10 @@ import (
 	"github.com/vale-cli/vale/v3/internal/nlp"
 )
 
+// grammarsPathEnv names a directory of grammar modules, read when the
+// StylesPath holds none.
+const grammarsPathEnv = "VALE_GRAMMARS_PATH"
+
 // grammarLoader finds a grammar's module for the configuration: under
 // config/grammars on the StylesPath, where `vale sync` installs it, else in
 // the directory VALE_GRAMMARS_PATH names. Read through the configuration's
@@ -30,7 +34,7 @@ func grammarLoader(cfg *core.Config) func(name string) ([]byte, error) {
 		if path := core.FindConfigAsset(cfg, file, core.GrammarDir); path != "" {
 			return cfg.FS.ReadFile(path)
 		}
-		if dir := os.Getenv("VALE_GRAMMARS_PATH"); dir != "" {
+		if dir := os.Getenv(grammarsPathEnv); dir != "" {
 			if path := filepath.Join(dir, file); cfg.FS.Exists(path) {
 				return cfg.FS.ReadFile(path)
 			}
