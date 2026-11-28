@@ -2,8 +2,8 @@ package lint
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
-	"net/http"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -17,7 +17,9 @@ import (
 	"github.com/vale-cli/vale/v3/internal/check"
 	"github.com/vale-cli/vale/v3/internal/core"
 	"github.com/vale-cli/vale/v3/internal/glob"
+	"github.com/vale-cli/vale/v3/internal/lint/code"
 	"github.com/vale-cli/vale/v3/internal/nlp"
+	"github.com/vale-cli/vale/v3/internal/regex"
 	"github.com/vale-cli/vale/v3/internal/system"
 )
 
@@ -25,7 +27,6 @@ import (
 type Linter struct {
 	Manager   *check.Manager
 	glob      *glob.Glob
-	client    *http.Client
 	nonGlobal bool
 
 	// BlockHook, when set, receives every block before its rules run.
@@ -40,23 +41,15 @@ type Linter struct {
 	// prepareDITA.
 	ditaHTML map[string][]byte
 
-	// adoc holds the Asciidoctor processes this run is using, and adocOnce
-	// starts them the first time an AsciiDoc file is seen.
+	// typst holds the typst2vast processes this run is using, and
+	// typstPoolOnce starts them the first time a Typst file is seen.
 	//
 	// These belong to the Linter rather than to the package: a long-lived
 	// caller -- the language server, or anything embedding Vale -- lints many
 	// times in one process, and a pool with no owner is a pool nothing ever
 	// stops.
-	adoc     *procPool
-	adocOnce sync.Once
-
-	// typst is the same arrangement for typst2vast.
 	typst         *procPool
 	typstPoolOnce sync.Once
-
-	// rst is the same arrangement for Docutils.
-	rst     *procPool
-	rstOnce sync.Once
 
 	// singleDoc marks a run that lints exactly one document.
 	//
@@ -81,6 +74,19 @@ type Linter struct {
 	// so the answer was being recomputed for every rule on every block, which
 	// was the largest part of deciding what to run.
 	inScope *sync.Map
+
+	// memo, when set, carries the block-only rules' findings from one lint
+	// to the next. See Memoize.
+	memo *blockMemo
+}
+
+// Memoize makes the linter reuse what it found in a block the next time it
+// is given the same one, for a host that lints a document again on each edit.
+// A memoized run takes the serial path.
+func (l *Linter) Memoize() {
+	if l.memo == nil {
+		l.memo = newBlockMemo()
+	}
 }
 
 // scopedRule is a rule together with the name it was registered under.
@@ -127,6 +133,10 @@ func documentError(err error, path string) bool {
 
 // NewLinter initializes a Linter.
 func NewLinter(cfg *core.Config) (*Linter, error) {
+	if err := core.LoadLanguageModels(cfg); err != nil {
+		return nil, err
+	}
+	code.Loader = grammarLoader(cfg)
 	mgr, err := check.NewManager(cfg)
 
 	globalStyles := len(cfg.GBaseStyles)
@@ -136,7 +146,6 @@ func NewLinter(cfg *core.Config) (*Linter, error) {
 		Manager: mgr,
 		inScope: &sync.Map{},
 
-		client:    http.DefaultClient,
 		nonGlobal: globalStyles+globalChecks == 0}, err
 }
 
@@ -164,15 +173,15 @@ func (l *Linter) poolSize() int {
 	if l.singleDoc {
 		return 1
 	}
-	return adocConcurrency
+	return poolConcurrency
 }
 
 // LintString src according to its format.
 func (l *Linter) LintString(src string) ([]*core.File, error) {
 	l.singleDoc = true
 
-	// A string is linted by the same helpers a file is -- `cat page.rst |
-	// vale` reaches Docutils exactly as `vale page.rst` does -- so it owes
+	// A string is linted by the same helpers a file is -- `cat page.typ |
+	// vale` reaches typst2vast exactly as `vale page.typ` does -- so it owes
 	// them the same shutdown. Without this the run left its processes to be
 	// noticed by the closing of a pipe rather than being waited for, which is
 	// the one way this path differed from Lint.
@@ -188,6 +197,9 @@ func (l *Linter) LintString(src string) ([]*core.File, error) {
 func (l *Linter) LintStringAs(content, virtualName string) ([]*core.File, error) {
 	l.singleDoc = true
 	defer l.stopExternal()
+	if l.memo != nil {
+		l.memo.rotate()
+	}
 
 	file, err := core.NewFileFromContent(content, virtualName, l.Manager.Config)
 	if err != nil {
@@ -205,6 +217,9 @@ func (l *Linter) LintStringAs(content, virtualName string) ([]*core.File, error)
 func (l *Linter) LintBuilt(content, virtualName, html string) ([]*core.File, error) {
 	l.singleDoc = true
 	defer l.stopExternal()
+	if l.memo != nil {
+		l.memo.rotate()
+	}
 
 	file, err := core.NewFileFromContent(content, virtualName, l.Manager.Config)
 	if err != nil {
@@ -323,11 +338,19 @@ func (l *Linter) lintFiles(done <-chan core.File, roots []string) (<-chan lintRe
 					return err
 				}
 
-				if info.IsDir() && (core.ShouldIgnoreDirectory(fp) || (fp != root && l.isStylesPath(fp))) {
+				switch {
+				case l.Manager.Config.IsIgnoredPath(fp):
+					// IgnoredPaths wins over every section, and over a path
+					// named on the command line.
+					if info.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				case info.IsDir() && (core.ShouldIgnoreDirectory(fp) || (fp != root && l.isStylesPath(fp))):
 					// A StylesPath holds rules, vocabularies, and synced
 					// packages, not prose; it is linted only when named.
 					return filepath.SkipDir
-				} else if info.IsDir() || l.skip(fp) {
+				case info.IsDir() || l.skip(fp):
 					return nil
 				}
 
@@ -454,12 +477,16 @@ func (l *Linter) lintPrepared(file *core.File, built []byte) lintResult {
 			err = l.lintMDX(file)
 		case ".myst":
 			err = l.lintMyST(file)
+		case ".mdoc":
+			err = l.lintMarkdoc(file)
 		case ".qdoc":
 			err = l.lintQDoc(file)
 		case ".qmd":
 			err = l.lintQuarto(file)
 		case ".rst":
 			err = l.lintRST(file)
+		case ".tex":
+			err = l.lintLaTeX(file)
 		case ".typ":
 			err = l.lintTypst(file)
 		case ".xml", ".xsd":
@@ -647,6 +674,18 @@ var concurrentKinds = map[string]bool{
 	"substitution":   true,
 }
 
+// memoKinds names the extension points whose findings depend on nothing but
+// the block and the file's configuration, so a memo can keep them: the
+// concurrent ones, and `sequence`, whose tagging cache is the file's but whose
+// tags are the block's.
+var memoKinds = func() map[string]bool {
+	kinds := map[string]bool{"sequence": true}
+	for k := range concurrentKinds {
+		kinds[k] = true
+	}
+	return kinds
+}()
+
 // blockWorkers bounds rule concurrency across the whole run, not per block:
 // files are already linted in parallel, and a pool per block would multiply by
 // however many are in flight.
@@ -680,7 +719,7 @@ func (l *Linter) lintBlock(f *core.File, blk nlp.Block, lines, pad int, lookup b
 	// Below the floor the bookkeeping concurrency needs -- two slices the
 	// length of the rule set, per block -- costs more than the rules do. Most
 	// blocks are a paragraph.
-	if len(blk.Text) < parallelFloor || l.RuleHook != nil {
+	if len(blk.Text) < parallelFloor || l.RuleHook != nil || l.memo != nil {
 		return l.lintBlockSerial(f, blk, rules, lines, pad, lookup)
 	}
 
@@ -706,7 +745,7 @@ func (l *Linter) lintBlock(f *core.File, blk nlp.Block, lines, pad int, lookup b
 		if !wanted[i] || found[i] != nil {
 			continue
 		}
-		alerts, err := r.rule.Run(blockFor(blk, r.rule), f, l.Manager.Config)
+		alerts, err := l.run(r, blk, f)
 		if err != nil {
 			return err
 		}
@@ -747,7 +786,12 @@ func setLevel(a *core.Alert, f *core.File, info check.Definition, name string) {
 // lintBlockSerial is lintBlock without the concurrency, and without what it
 // costs to set up.
 func (l *Linter) lintBlockSerial(f *core.File, blk nlp.Block, rules []scopedRule, lines, pad int, lookup bool) error {
-	for _, r := range rules {
+	var memo *memoEntry
+	if l.memo != nil {
+		memo = l.memo.entry(l.memo.key(f, blk), len(rules))
+	}
+
+	for i, r := range rules {
 		name, chk := r.name, r.rule
 		if !l.shouldRun(name, f, chk) {
 			continue
@@ -755,16 +799,27 @@ func (l *Linter) lintBlockSerial(f *core.File, blk nlp.Block, rules []scopedRule
 
 		info := chk.Fields()
 
+		memoize := memo != nil && memoKinds[info.Extends]
+
 		var start time.Time
 		if l.RuleHook != nil {
 			start = time.Now()
 		}
-		alerts, err := chk.Run(blockFor(blk, chk), f, l.Manager.Config)
+		alerts, hit := []core.Alert(nil), false
+		if memoize {
+			alerts, hit = memo.get(i, blockFor(blk, chk))
+		}
+		if !hit {
+			var err error
+			if alerts, err = l.run(r, blk, f); err != nil {
+				return err
+			}
+			if memoize {
+				l.memo.put(memo, i, alerts)
+			}
+		}
 		if l.RuleHook != nil {
 			l.RuleHook(name, time.Since(start))
-		}
-		if err != nil {
-			return err
 		}
 		for i := range alerts {
 			if f.QueryComments(name + "[" + alerts[i].Match + "]") {
@@ -776,6 +831,26 @@ func (l *Linter) lintBlockSerial(f *core.File, blk nlp.Block, rules []scopedRule
 	}
 
 	return nil
+}
+
+// run runs one rule over blk. The engine failing mid-match -- a pattern too
+// large for its backtracking stack does, on any text that reaches it -- is
+// reported as an error naming the rule, where it used to end the process.
+//
+//nolint:nonamedreturns // the recovered error has to reach the caller
+func (l *Linter) run(r scopedRule, blk nlp.Block, f *core.File) (alerts []core.Alert, err error) {
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		failed, ok := p.(*regex.MatchError)
+		if !ok {
+			panic(p)
+		}
+		alerts, err = nil, core.NewE100(f.Path, fmt.Errorf("rule '%s': %w", r.name, failed))
+	}()
+	return r.rule.Run(blockFor(blk, r.rule), f, l.Manager.Config)
 }
 
 // runConcurrently fills found[i] for each rule named in todo.
@@ -800,7 +875,7 @@ func (l *Linter) runConcurrently(f *core.File, blk nlp.Block, rules []scopedRule
 			blockWorkers <- struct{}{}
 			defer func() { <-blockWorkers }()
 
-			alerts, err := rules[i].rule.Run(blockFor(blk, rules[i].rule), f, l.Manager.Config)
+			alerts, err := l.run(rules[i], blk, f)
 			if alerts == nil {
 				alerts = []core.Alert{}
 			}
@@ -1005,20 +1080,10 @@ func (l *Linter) skip(old string) bool {
 
 // stopExternal shuts down the helper processes a run started.
 func (l *Linter) stopExternal() {
-	if l.adoc != nil {
-		l.adoc.stop()
-		l.adoc = nil
-		l.adocOnce = sync.Once{}
-	}
 	if l.typst != nil {
 		l.typst.stop()
 		l.typst = nil
 		l.typstPoolOnce = sync.Once{}
-	}
-	if l.rst != nil {
-		l.rst.stop()
-		l.rst = nil
-		l.rstOnce = sync.Once{}
 	}
 	l.singleDoc = false
 }

@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jdkato/prose/v3/tag"
 	"github.com/pterm/pterm"
@@ -66,10 +67,12 @@ var commands = map[string]command{
 	},
 	"ls-metrics": {
 		Run:     printMetrics,
-		Summary: "Print the given file's internal metrics to stdout.",
-		Usage:   "ls-metrics <file>",
-		Detail: "Reports the counts Vale computed while reading the file --\n" +
-			"words, sentences, paragraphs, and the elements of its markup.",
+		Summary: "Print the metrics of the given files to stdout.",
+		Usage:   "ls-metrics <path>...",
+		Detail: "Reports the counts Vale computed while reading each file --\n" +
+			"words, sentences, paragraphs, and the elements of its markup.\n" +
+			"One file prints its metrics alone; several, or a directory,\n" +
+			"print an object keyed by file. --glob chooses a directory's files.",
 	},
 	"ls-dirs": {
 		Run:     printDirs,
@@ -198,31 +201,83 @@ func sync(_ []string, flags *core.CLIFlags) error {
 	// years should keep printing what it always printed.
 	var bar *pterm.ProgressbarPrinter
 	if !flags.PlainProgress {
-		bar, err = pterm.DefaultProgressbar.WithTotal(len(pkgs)).Start()
+		grammars, _ := grammarsToSync(cfg)
+		bar, err = pterm.DefaultProgressbar.WithTotal(len(pkgs) + len(cfg.Languages()) + len(grammars)).Start()
 		if err != nil {
 			return err
 		}
 	}
 
 	for idx, pkg := range pkgs {
-		name := system.FileNameWithoutExt(pkg)
+		bare, pinned, _ := splitDigest(pkg)
+		name := system.FileNameWithoutExt(bare)
 
 		if bar != nil {
 			bar.UpdateTitle("Syncing " + name)
 			bar.Increment()
 		}
 
-		if err = readPkg(pkg, stylesPath, idx); err != nil {
-			return err
+		digest, serr := syncPkg(pkg, stylesPath, idx)
+		if serr != nil {
+			return serr
 		}
 
 		if bar == nil {
+			// The digest to pin the archive to, unless it already is.
+			if digest != "" && pinned == "" {
+				fmt.Printf("Synced %s (sha256:%s)\n", name, digest)
+			} else {
+				fmt.Printf("Synced %s\n", name)
+			}
+		}
+	}
+
+	// The models for the languages the configuration names, after the
+	// packages: a package may be what names a language.
+	synced := func(name, detail string) {
+		switch {
+		case bar != nil:
+			bar.UpdateTitle("Syncing " + name)
+			bar.Increment()
+		case detail != "":
+			fmt.Printf("Synced %s: %s\n", name, detail)
+		default:
 			fmt.Printf("Synced %s\n", name)
 		}
 	}
 
-	msg := fmt.Sprintf("Synced %d package(s) to '%s'.", len(pkgs), stylesPath)
-	pterm.Success.Println(msg)
+	nModels, err := syncModels(cfg, stylesPath, len(pkgs), synced)
+	if err != nil {
+		return err
+	}
+
+	nGrammars, err := syncGrammars(cfg, stylesPath, len(pkgs)+nModels, synced)
+	if err != nil {
+		return err
+	}
+
+	// A model makes a language's rules work; its spelling needs a
+	// dictionary Vale doesn't carry, so say so here rather than at every
+	// lint run.
+	var undictionaried []string
+	for _, lang := range cfg.Languages() {
+		if dic, _ := core.DictionaryFor(cfg, lang); dic == "" {
+			undictionaried = append(undictionaried, lang)
+		}
+	}
+
+	summary := []string{fmt.Sprintf("%d package(s)", len(pkgs))}
+	if nModels > 0 {
+		summary = append(summary, fmt.Sprintf("%d language model(s)", nModels))
+	}
+	if nGrammars > 0 {
+		summary = append(summary, fmt.Sprintf("%d grammar(s)", nGrammars))
+	}
+	pterm.Success.Printf("Synced %s to '%s'.\n", strings.Join(summary, ", "), stylesPath)
+	if len(undictionaried) > 0 {
+		pterm.Info.Printf("No dictionary for %s: Vale.Spelling skips those files until <name>.dic and <name>.aff are under %s.\n",
+			strings.Join(undictionaried, ", "), filepath.Join(stylesPath, core.DictDir))
+	}
 
 	return nil
 }
@@ -236,11 +291,18 @@ func printConfig(_ []string, flags *core.CLIFlags) error {
 	return nil
 }
 
-func printMetrics(args []string, _ *core.CLIFlags) error {
-	if len(args) != 1 {
-		return core.NewE100("ls-metrics", errors.New("one argument expected"))
-	} else if !system.FileExists(args[0]) {
-		return errors.New("file not found")
+// printMetrics reports the metrics of each path given: `vale ls-metrics
+// <path>...`. One file prints its metrics alone, as it always has; several
+// paths, or a directory, print an object keyed by file, the way `--output=JSON`
+// keys alerts. `--glob` chooses the files under a directory. See #1223.
+func printMetrics(args []string, flags *core.CLIFlags) error {
+	if len(args) == 0 {
+		return core.NewE100("ls-metrics", errors.New("a file or directory expected"))
+	}
+	for _, arg := range args {
+		if !system.FileExists(arg) {
+			return core.NewE100("ls-metrics", fmt.Errorf("'%s' not found", arg))
+		}
 	}
 
 	cfg, err := core.NewConfig(&core.CLIFlags{})
@@ -251,13 +313,18 @@ func printMetrics(args []string, _ *core.CLIFlags) error {
 	cfg.MinAlertLevel = 0
 	cfg.GBaseStyles = []string{"Vale"}
 	cfg.Flags.InExt = ".txt" // default value
+	cfg.Flags.Normalize = flags.Normalize
 
 	linter, err := lint.NewLinter(cfg)
 	if err != nil {
 		return err
 	}
 
-	linted, err := linter.Lint([]string{args[0]}, "*")
+	pat := "*"
+	if flags.Glob != "" {
+		pat = flags.Glob
+	}
+	linted, err := linter.Lint(args, pat)
 	if err != nil {
 		return err
 	}
@@ -267,23 +334,37 @@ func printMetrics(args []string, _ *core.CLIFlags) error {
 	// `{}`, which already means "a file Vale read and found no metrics in".
 	if len(linted) == 0 {
 		return core.NewE100("ls-metrics", fmt.Errorf(
-			"'%s' contains no lintable files", args[0]))
+			"'%s' contains no lintable files", strings.Join(args, "', '")))
 	}
 
-	computed, _ := linted[0].ComputeMetrics()
-	for k, v := range computed {
-		// A score carries the digits of its division; two places is what a
-		// rule's message shows.
-		if f, ok := v.(float64); ok && f != math.Trunc(f) {
-			computed[k] = math.Round(f*100) / 100
-		}
+	if len(args) == 1 && !system.IsDir(args[0]) {
+		return printJSON(roundedMetrics(linted[0]))
 	}
-	return printJSON(computed)
+
+	byFile := make(map[string]map[string]interface{}, len(linted))
+	for _, f := range linted {
+		byFile[f.Path] = roundedMetrics(f)
+	}
+	return printJSON(byFile)
 }
 
-func runTag(args []string, _ *core.CLIFlags) error {
-	if len(args) != 3 {
-		return core.NewE100("tag", errors.New("three arguments expected"))
+// roundedMetrics is a file's metrics with each score at two places, which is
+// what a rule's message shows; a score otherwise carries the digits of its
+// division.
+func roundedMetrics(f *core.File) map[string]interface{} {
+	computed, _ := f.ComputeMetrics()
+	for k, v := range computed {
+		if n, ok := v.(float64); ok && n != math.Trunc(n) {
+			computed[k] = math.Round(n*100) / 100
+		}
+	}
+	return computed
+}
+
+// runTag tags a file with the language's model: `vale tag <file> <lang>`.
+func runTag(args []string, flags *core.CLIFlags) error {
+	if len(args) != 2 {
+		return core.NewE100("tag", errors.New("a file and a language expected"))
 	}
 
 	text, err := os.ReadFile(args[0])
@@ -291,8 +372,24 @@ func runTag(args []string, _ *core.CLIFlags) error {
 		return err
 	}
 
-	out := core.TextToContext(
-		string(text), &nlp.Info{Lang: args[1], Endpoint: args[2]})
+	info := nlp.Info{Lang: args[1]}
+
+	// Another language's model is in the StylesPath, which only the
+	// configuration knows; English needs none.
+	if !nlp.IsEnglish(info.Lang) {
+		cfg, cerr := core.ReadPipeline(flags, false)
+		if cerr != nil {
+			return cerr
+		}
+		if cerr = core.LoadLanguageModels(cfg); cerr != nil {
+			return cerr
+		}
+	}
+
+	out, err := core.TextToContext(string(text), &info)
+	if err != nil {
+		return core.NewE100("tag", err)
+	}
 
 	return printJSON(out)
 }

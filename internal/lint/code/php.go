@@ -3,9 +3,8 @@ package code
 import (
 	"regexp"
 
-	sitter "github.com/smacker/go-tree-sitter"
-	"github.com/smacker/go-tree-sitter/php"
 	"github.com/vale-cli/vale/v3/internal/core"
+	"github.com/vale-cli/vale/v3/internal/lint/code/tsw"
 )
 
 // PHP extracts comments, and the string literals a program shows a person: an
@@ -20,7 +19,7 @@ func PHP() *Language {
 	return &Language{
 		Delims:     regexp.MustCompile(`//|/\*\*?|\*/|#`),
 		Prefix:     cStylePrefix,
-		Parser:     php.GetLanguage(),
+		Grammar:    "php",
 		CodeFrames: [][2]string{{"<?php\n", ""}},
 		Queries:    []core.Scope{{Name: "", Expr: "(comment) @comment", Type: ""}},
 		Literals: []core.Scope{
@@ -52,7 +51,7 @@ func PHP() *Language {
 // key, whether written in a literal or read through a subscript, and the path
 // an `include` or `require` loads. The position alone settles each, so they
 // never reach a rule.
-func phpStructuralLiteral(node *sitter.Node) bool {
+func phpStructuralLiteral(node *tsw.Node) bool {
 	parent := node.Parent()
 	if parent == nil {
 		return false
@@ -76,7 +75,7 @@ func phpStructuralLiteral(node *sitter.Node) bool {
 }
 
 // isArrayKey reports whether node is the key of a `key => value` element.
-func isArrayKey(element, node *sitter.Node) bool {
+func isArrayKey(element, node *tsw.Node) bool {
 	if !sameNode(element.Child(0), node) {
 		return false
 	}
@@ -89,7 +88,7 @@ func isArrayKey(element, node *sitter.Node) bool {
 	return false
 }
 
-func sameNode(a, b *sitter.Node) bool {
+func sameNode(a, b *tsw.Node) bool {
 	return a != nil && b != nil &&
 		a.StartByte() == b.StartByte() && a.EndByte() == b.EndByte() && a.Type() == b.Type()
 }

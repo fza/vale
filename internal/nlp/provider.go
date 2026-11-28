@@ -42,6 +42,12 @@ type Block struct {
 	// repeated in a document is the common case.
 	Offset int
 
+	// Anchor is where the first part of a joined block begins in Context, when
+	// it is greater than zero. A `doc()` selection joins several blocks, so
+	// its Text is not in Context as a whole; the anchor only tells the search
+	// where to start, and makes no promise about the bytes after it.
+	Anchor int
+
 	// Runs maps pieces of Text back to the source they were read from, for a
 	// block that has no Offset of its own.
 	//
@@ -262,7 +268,6 @@ func (b *Block) resolveOffset() int {
 // projects -- one file might be `en` while another is `ja`, for example.
 type Info struct {
 	Lang         string // Language of the file.
-	Endpoint     string // API endpoint (optional); TODO: should this be per-file?
 	Scope        string // The file's ext scope.
 	Tagging      bool   // Does the file need POS tagging?
 	Segmentation bool   // Does the file need sentence segmentation?
@@ -281,18 +286,7 @@ type Info struct {
 // other prose, but they are not paragraphs, and a rule scoped to `paragraph`
 // must not reach them. See #1132.
 func (n *Info) Compute(block *Block, split bool) ([]Block, error) {
-	seg := SentenceTokenizer.Segment
-	if n.Endpoint != "" && n.Lang != "en" {
-		// We only use external segmentation for non-English text since prose
-		// (our native library) is more efficient.
-		seg = func(text string) []string {
-			ret, err := doSegment(text, n.Lang, n.Endpoint)
-			if err != nil {
-				panic(err)
-			}
-			return ret.Sents
-		}
-	}
+	seg := func(text string) []string { return Segment(n.Lang, text) }
 	return n.doNLP(block, seg, split)
 }
 
@@ -309,8 +303,8 @@ func offsetOf(blk *Block, base int, piece string, cursor *int) (int, int) {
 
 	i := strings.Index(blk.Text[*cursor:], piece)
 	if i < 0 {
-		// A segmenter that rewrites text (a remote endpoint, say) can return
-		// something that is not a substring of the input.
+		// A segmenter that rewrites text can return something that is not a
+		// substring of the input.
 		return -1, -1
 	}
 

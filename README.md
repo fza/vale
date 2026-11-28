@@ -4,9 +4,9 @@ A fork of [Vale](https://github.com/vale-cli/vale), the command-line linter for 
 everything Vale itself does, see the [upstream repository](https://github.com/vale-cli/vale) and
 the [Vale docs](https://docs.vale.sh).
 
-**Currently pinned on upstream version:** [`v3.26.0`](https://github.com/vale-cli/vale/releases/tag/v3.26.0)
+**Currently pinned on upstream version:** [`v3.29.0`](https://github.com/vale-cli/vale/releases/tag/v3.29.0)
 
-Fork releases are tagged `v<upstream base>-fza.<N>`, for example `v3.26.0-fza.4`.
+Fork releases are tagged `v<upstream base>-fza.<N>`, for example `v3.29.0-fza.1`.
 
 ## Install
 
@@ -39,6 +39,10 @@ Prebuilt archives for macOS and Linux (amd64, arm64) are attached to each
 - `CommentedCode = lint|mask|flag` in a glob section sets what happens to comment lines that are
   code. `lint` is the default. `mask` hides them from every rule, and `flag` also reports them as
   `Vale.CommentedCode`.
+- `vale sync` installs the code grammars from the fork's own release. A section for one of the
+  formats above, such as `[*.svelte]` or `[Makefile]`, asks for the grammars that format needs.
+  Grammars that upstream Vale installed do not load in a fork build: run `vale sync` again with
+  the fork build.
 
 ### Configuration
 
@@ -61,4 +65,4 @@ Prebuilt archives for macOS and Linux (amd64, arm64) are attached to each
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Created and maintained by [Joseph Kato](https://jdkato.io).

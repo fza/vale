@@ -2,14 +2,9 @@ package code
 
 import (
 	"bytes"
-	"context"
+	"github.com/vale-cli/vale/v3/internal/core"
 	"sort"
 	"strings"
-	"sync"
-
-	sitter "github.com/smacker/go-tree-sitter"
-
-	"github.com/vale-cli/vale/v3/internal/core"
 )
 
 // Comment represents an in-code comment (line or block).
@@ -210,17 +205,19 @@ func grammarComments(source []byte, lang *Language) ([]Comment, error) {
 		source = lang.Isolate(source)
 	}
 
-	parser := sitter.NewParser()
-	parser.SetLanguage(lang.Parser)
-
-	tree, err := parser.ParseCtx(context.Background(), nil, source)
+	grammar, err := Grammar(lang.Grammar)
 	if err != nil {
 		return comments, err
 	}
+	tree, err := grammar.Parse(source)
+	if err != nil {
+		return comments, err
+	}
+	defer tree.Close()
 	engine := NewQueryEngine(tree, lang)
 
 	for _, query := range lang.Queries {
-		q, qErr := compiledQuery(lang.Parser, query.Expr)
+		q, qErr := tree.Query(query.Expr)
 		if qErr != nil {
 			return comments, qErr
 		}
@@ -258,30 +255,6 @@ func grammarComments(source []byte, lang *Language) ([]Comment, error) {
 	})
 
 	return joined, nil
-}
-
-// queries holds each query compiled once per grammar. Compiling is most of
-// what a query costs, and a notebook asks for the same one once per cell.
-var queries sync.Map
-
-type queryKey struct {
-	lang *sitter.Language
-	expr string
-}
-
-// compiledQuery returns the query compiled for the grammar, compiling it on
-// the first request.
-func compiledQuery(lang *sitter.Language, expr string) (*sitter.Query, error) {
-	key := queryKey{lang, expr}
-	if q, ok := queries.Load(key); ok {
-		return q.(*sitter.Query), nil //nolint:errcheck // only *sitter.Query is stored
-	}
-	q, err := sitter.NewQuery([]byte(expr), lang)
-	if err != nil {
-		return nil, err
-	}
-	queries.Store(key, q)
-	return q, nil
 }
 
 // dropDirectives removes the comments addressed to a tool rather than a

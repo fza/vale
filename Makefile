@@ -14,7 +14,7 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 DOCKER_BUILD_TARGETS := linux/arm64,linux/amd64
 DOCKER_USER  ?= jdkato
 
-.PHONY: data test lint install rules bench compare release choco-cross
+.PHONY: data test lint install rules bench compare release choco-cross grammars
 
 all: build
 
@@ -34,7 +34,8 @@ release:
 build:
 	GOOS=$(os) GOARCH=$(arch) go build ${LDFLAGS} -o bin/$(exe) ./cmd/vale
 
-# The browser build: no CGo, so no tree-sitter, and no external converters.
+# The browser build: no external converters, and grammars run on wazero's
+# interpreter.
 # `wasm_exec.js` is the loader that ships with the Go toolchain that built it.
 wasm:
 	GOOS=js GOARCH=wasm go build ${LDFLAGS} -o bin/vale.wasm ./cmd/valew
@@ -42,6 +43,27 @@ wasm:
 
 test-wasm: wasm
 	node testdata/wasm/smoke.mjs bin/wasm_exec.js bin/vale.wasm
+
+# The slim browser build: no grammar runtime, so code is read by its comment
+# delimiters. See the vale_nocode tag.
+wasm-slim:
+	GOOS=js GOARCH=wasm go build ${LDFLAGS} -tags vale_nocode -o bin/vale-slim.wasm ./cmd/valew
+
+# The minimal browser build, for a host that lints Markdown, HTML, and text
+# under a fixed configuration: no grammar runtime (vale_nocode), no
+# reStructuredText, AsciiDoc, or Org converter (vale_noconvert), no dasel
+# views (vale_noviews), and no conditional sections or filters (vale_noexpr).
+MIN_TAGS := vale_nocode vale_noconvert vale_noviews vale_noexpr
+
+wasm-min:
+	GOOS=js GOARCH=wasm go build ${LDFLAGS} -tags "$(MIN_TAGS)" -o bin/vale-min.wasm ./cmd/valew
+	install -m 0644 "$$(go env GOROOT)/lib/wasm/wasm_exec.js" bin/wasm_exec.js
+
+print-min-tags:
+	@echo $(MIN_TAGS)
+
+test-wasm-min: wasm-min
+	node testdata/wasm/smoke.mjs bin/wasm_exec.js bin/vale-min.wasm min
 
 bench:
 	go test -bench=. -benchmem ./internal/core ./internal/lint ./internal/check
@@ -98,3 +120,8 @@ choco-cross:
 		-w /go/src/$(PACKAGE_NAME) \
 		jdkato/choco-cross:${GOLANG_CROSS_VERSION} \
 		release --clean
+
+# Compile every tree-sitter grammar to a WebAssembly module (needs zig and
+# binaryen). The tests read them from grammars/dist.
+grammars:
+	grammars/build.sh

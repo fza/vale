@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 	"unsafe"
 
@@ -92,6 +93,11 @@ type walker struct {
 	// however many blocks that is. A MyST directive holding three paragraphs
 	// scopes all three, not just the first.
 	enclosing []openTag
+
+	// ignore is the classes whose text is skipped, and skipping counts the
+	// open containers that carry one.
+	ignore   []string
+	skipping int
 
 	// aggs holds the selections open around the current block, innermost
 	// last. Like enclosing, it spans blocks rather than resetting with them.
@@ -316,6 +322,9 @@ type openTag struct {
 	tag string
 	cls string
 
+	// skip is whether cls holds an ignored class.
+	skip bool
+
 	// ids names the selections the element belongs to, and agg gathers its
 	// text for them.
 	ids []string
@@ -325,8 +334,10 @@ type openTag struct {
 // An aggregate gathers the text of an element a `doc(...)` selector matched,
 // to be linted as one block when the element closes.
 type aggregate struct {
-	ids     []string
-	line    int
+	ids  []string
+	line int
+	// offset is where the first gathered block begins in the source, or -1.
+	offset  int
 	text    strings.Builder
 	metrics map[string]int
 }
@@ -334,10 +345,13 @@ type aggregate struct {
 // enclose records a block container as open. `marks` names the selections
 // that matched it, if any.
 func (w *walker) enclose(tag, cls, marks string) {
-	open := openTag{tag: tag, cls: cls}
+	open := openTag{tag: tag, cls: cls, skip: checkClasses(cls, w.ignore)}
+	if open.skip {
+		w.skipping++
+	}
 	if ids := strings.Fields(marks); len(ids) > 0 {
 		open.ids = ids
-		open.agg = &aggregate{ids: ids, line: -1}
+		open.agg = &aggregate{ids: ids, line: -1, offset: -1}
 		w.aggs = append(w.aggs, open.agg)
 		if w.seen == nil {
 			w.seen = map[string]bool{}
@@ -372,10 +386,11 @@ func (w *walker) selections() []string {
 
 // gather adds a block's text to every selection still open around it, and
 // counts it under the metric the file counts it under.
-func (w *walker) gather(txt string, line int, metric string) {
+func (w *walker) gather(txt string, line, offset int, metric string) {
 	for _, a := range w.aggs {
 		if a.line < 0 {
 			a.line = line
+			a.offset = offset
 		}
 		a.text.WriteString(txt)
 		a.text.WriteString("\n\n")
@@ -423,21 +438,19 @@ func (w *walker) unclose(tag string) {
 			if a := w.enclosing[i].agg; a != nil {
 				w.closed = a
 			}
+			if w.enclosing[i].skip {
+				w.skipping--
+			}
 			w.enclosing = append(w.enclosing[:i], w.enclosing[i+1:]...)
 			return
 		}
 	}
 }
 
-// inClass reports whether a block container still open carries one of the
-// given classes.
-func (w *walker) inClass(classes []string) bool {
-	for _, o := range w.enclosing {
-		if checkClasses(o.cls, classes) {
-			return true
-		}
-	}
-	return false
+// inIgnored reports whether a block container still open carries an ignored
+// class.
+func (w *walker) inIgnored() bool {
+	return w.skipping > 0
 }
 
 // classes returns the classes enclosing the current block, in the order they
@@ -745,14 +758,222 @@ func (w *walker) mapRun(at int, raw string) {
 		return
 	}
 
+	// A run that wraps inside a list item or blockquote has the item's
+	// indentation or `>` after each line break in the source, which raw does
+	// not. Searching for raw as written misses it, or finds a copy further
+	// down and drags the cursor past every run after it, leaving each of
+	// their alerts to be placed by searching the file. See #1227.
+	if strings.Contains(raw, "\n") {
+		if runs, end := wrappedRuns(raw, ctx, w.srcCursor); runs != nil {
+			for _, r := range runs {
+				r.At += at
+				w.spans = append(w.spans, r)
+			}
+			w.srcCursor = end
+			return
+		}
+	}
+
 	i := strings.Index(ctx[w.srcCursor:], raw)
 	if i < 0 {
+		w.mapWords(at, raw, ctx)
 		return
 	}
 
 	src := w.srcCursor + i
 	w.srcCursor = src + len(raw)
 	w.spans = append(w.spans, nlp.Run{At: at, Src: src, N: len(raw)})
+}
+
+// mapWords maps a run that isn't in the source as written one word at a
+// time, in order. A converter can drop markup from inside a run -- Sphinx's
+// `:ref:` keeps only its title -- and the words are still there to be found;
+// unmapped, a match in the run was placed by searching from the top of the
+// file, on whatever came first.
+func (w *walker) mapWords(at int, raw, ctx string) {
+	// The words sit close together in the source: the markup between two of
+	// them is short, so a word far ahead is someone else's.
+	const gap = 256
+
+	cursor := w.srcCursor
+	var runs []nlp.Run
+	for _, word := range wordSpans(raw) {
+		limit := min(len(ctx), cursor+gap+word[1]-word[0])
+		i := strings.Index(ctx[cursor:limit], raw[word[0]:word[1]])
+		if i < 0 {
+			// Rewritten too, as an escaped `\*` is, or as TeX's accents,
+			// quotes and dashes are: it is placed around its ASCII letters.
+			found, next := alignWord(raw[word[0]:word[1]], ctx, cursor, gap)
+			for _, r := range found {
+				r.At += at + word[0]
+				runs = append(runs, r)
+			}
+			cursor = next
+			continue
+		}
+		src := cursor + i
+		runs = append(runs, nlp.Run{At: at + word[0], Src: src, N: word[1] - word[0]})
+		cursor = src + word[1] - word[0]
+	}
+
+	w.srcCursor = cursor
+	w.spans = append(w.spans, runs...)
+}
+
+// alignWord maps a word a converter rewrote: its runs of ASCII letters and
+// digits are found as written, and each piece between them is the source
+// between them. A rewritten piece at either end reaches to the edge of the
+// markup it came from, so a match on the word spans all of it.
+func alignWord(word, ctx string, cursor, gap int) ([]nlp.Run, int) {
+	var runs []nlp.Run
+	done, src := 0, -1 // where the last anchor ends, in the word and the source
+	for _, a := range asciiAlnumSpans(word) {
+		stop := min(len(ctx), cursor+gap+a[1]-a[0])
+		j := strings.Index(ctx[cursor:stop], word[a[0]:a[1]])
+		if j < 0 {
+			continue
+		}
+		at := cursor + j
+		if a[0] > done {
+			from := src
+			if from < 0 {
+				from = leadStart(ctx, cursor, at)
+			}
+			runs = append(runs, spread(word, done, a[0], ctx, from, at)...)
+		}
+		runs = append(runs, nlp.Run{At: a[0], Src: at, N: a[1] - a[0]})
+		done, src = a[1], at+a[1]-a[0]
+		cursor = src
+	}
+	if src >= 0 && done < len(word) {
+		end := trailEnd(ctx, src, min(len(ctx), src+gap))
+		runs = append(runs, spread(word, done, len(word), ctx, src, end)...)
+		cursor = max(cursor, end)
+	}
+	return runs, cursor
+}
+
+// spread maps the word's bytes [ra, rb) onto the source's [sa, sb). An ASCII
+// character is found as written; anything else is the source up to the
+// next one, its first byte at the start and the rest at the end.
+func spread(word string, ra, rb int, ctx string, sa, sb int) []nlp.Run {
+	if sb <= sa {
+		return nil
+	}
+	if rb-ra == sb-sa {
+		return []nlp.Run{{At: ra, Src: sa, N: rb - ra}}
+	}
+
+	var runs []nlp.Run
+	p := sa
+	for i := ra; i < rb; {
+		r, n := utf8.DecodeRuneInString(word[i:rb])
+		if r < utf8.RuneSelf {
+			if k := strings.IndexByte(ctx[p:sb], word[i]); k >= 0 {
+				runs = append(runs, nlp.Run{At: i, Src: p + k, N: 1})
+				p += k + 1
+				i++
+				continue
+			}
+		}
+		stop := sb
+		if next := i + n; next < rb && word[next] < utf8.RuneSelf {
+			if k := strings.IndexByte(ctx[p:sb], word[next]); k > 0 {
+				stop = p + k
+			}
+		}
+		runs = append(runs, nlp.Run{At: i, Src: min(p, sb-1), N: 1})
+		for b := 1; b < n; b++ {
+			runs = append(runs, nlp.Run{At: i + b, Src: max(p, stop-1), N: 1})
+		}
+		p = max(p, stop)
+		i += n
+	}
+	return runs
+}
+
+// leadStart returns where the markup a word's first letters came from begins:
+// back from `at` to a space, or to the brace a command's argument opens with.
+func leadStart(ctx string, floor, at int) int {
+	i := at
+	for i > floor {
+		b := ctx[i-1]
+		if b == ' ' || b == '\t' || b == '\n' {
+			break
+		}
+		if b == '{' && i-2 >= floor && (isASCIILetter(ctx[i-2]) || ctx[i-2] == ']') {
+			break
+		}
+		i--
+	}
+	return i
+}
+
+// trailEnd returns where the markup a word's last letters came from ends:
+// at a space, a tie, a comment, the brace closing the group it sits in, or
+// the next command.
+func trailEnd(ctx string, at, limit int) int {
+	depth := 0
+	for i := at; i < limit; i++ {
+		switch b := ctx[i]; b {
+		case ' ', '\t', '\n', '~', '%':
+			return i
+		case '{':
+			depth++
+		case '}':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case '\\':
+			if i > at {
+				return i
+			}
+		}
+	}
+	return limit
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// asciiAlnumSpans returns the start and end of each run of ASCII letters and
+// digits in s.
+func asciiAlnumSpans(s string) [][2]int {
+	var out [][2]int
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && (isASCIILetter(s[i]) || (s[i] >= '0' && s[i] <= '9')) {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			out = append(out, [2]int{start, i})
+			start = -1
+		}
+	}
+	return out
+}
+
+// wordSpans returns the start and end of each whitespace-separated word in s.
+func wordSpans(s string) [][2]int {
+	var out [][2]int
+	start := -1
+	for i, r := range s {
+		if unicode.IsSpace(r) {
+			if start >= 0 {
+				out = append(out, [2]int{start, i})
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		out = append(out, [2]int{start, len(s)})
+	}
+	return out
 }
 
 // sourceOffset returns where index `i` of the block's text sits in the source,
@@ -773,6 +994,9 @@ func (w *walker) walk() (html.TokenType, html.Token, string) {
 	// Raw is captured before Token, which reuses the buffer it points into.
 	w.rawTok = string(w.z.Raw())
 	tok := w.z.Token()
+	if tokt == html.StartTagToken && proseRawText[tok.Data] {
+		w.z.NextIsNotRawText()
+	}
 	return tokt, tok, html.UnescapeString(strings.Trim(tok.Data, " \t\n\r\f\v"))
 }
 
@@ -781,6 +1005,14 @@ func (w *walker) walk() (html.TokenType, html.Token, string) {
 // lowercases an attribute name and drops the ones on a closing tag.
 func (w *walker) raw() string {
 	return w.rawTok
+}
+
+// proseRawText names the elements HTML reads as raw text that turn up in prose
+// as a tag being written about: "creating the <title> tag". Left raw, an
+// unclosed one turns the rest of the document, markup and all, into its text.
+// Script, style, and the rest stay raw, since their content is skipped.
+var proseRawText = map[string]bool{
+	"title": true, "textarea": true, "xmp": true, "noembed": true, "noframes": true,
 }
 
 func (w *walker) replaceToks(tok html.Token) {
@@ -931,7 +1163,7 @@ func subInplace(ctx []byte, sub string, char rune) bool {
 // maskAt overwrites the occurrence of sub at idx, byte for byte, leaving
 // newlines and multibyte runes in place.
 func maskAt(ctx []byte, idx int, sub string, char rune) {
-	mask := byte(char)
+	mask := byte(char) //nolint:gosec // every mask is ASCII
 	for _, r := range sub {
 		if r != '\n' && utf8.RuneLen(r) == 1 {
 			ctx[idx] = mask

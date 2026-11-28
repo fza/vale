@@ -144,7 +144,6 @@ cases:
 
   - name: asciidoc
     args: test.adoc
-    requires: asciidoctor
     exit: 0
     want: |
       test.adoc:10:39:vale.Annotations:'TODO' left in text
@@ -165,7 +164,6 @@ cases:
       `[refid]` or the file path, which a chapter of a book linted on its own
       gets for every reference into another chapter, and none of it is in the
       source. Authored text is still linted.
-    requires: asciidoctor
     files:
       .vale.ini: |
         MinAlertLevel = suggestion
@@ -373,16 +371,100 @@ cases:
       doc.md:6:5:T.Rule:found wombat
       doc.md:10:27:T.Rule:found wombat
       doc.md:21:15:T.Rule:found wombat
-      doc.md:21:48:T.Rule:found wombat
       doc.md:21:72:T.Rule:found wombat
+      doc.md:21:96:T.Rule:found wombat
       doc.md:23:10:T.Rule:found wombat
+
+  - name: markdoc
+    about: "#1213 -- Markdoc tags are markup, not prose: a paired tag's body
+      is linted, its attributes, variables, functions, and annotations say
+      nothing, a self-closing tag has no body, tags nest by name, and a tag
+      inside a fence is code"
+    args: test.mdoc
+    exit: 0
+    want: |
+      test.mdoc:7:19:vale.Annotations:'TODO' left in text
+      test.mdoc:7:62:vale.Annotations:'FIXME' left in text
+      test.mdoc:11:23:vale.Annotations:'XXX' left in text
+      test.mdoc:13:19:vale.Annotations:'TODO' left in text
+      test.mdoc:18:27:vale.Annotations:'XXX' left in text
+      test.mdoc:20:23:vale.Annotations:'TODO' left in text
+      test.mdoc:26:19:vale.Annotations:'XXX' left in text
+      test.mdoc:29:15:vale.Annotations:'TODO' left in text
+      test.mdoc:42:24:vale.Annotations:'XXX' left in text
+      test.mdoc:45:26:vale.Annotations:'TODO' left in text
+      test.mdoc:48:30:vale.Annotations:'FIXME' left in text
+      test.mdoc:51:50:vale.Annotations:'XXX' left in text
+    absent:
+      - NOTE
+
+  - name: markdoc-attributes
+    about: "a Markdoc tag's string attributes are metadata: an ordinary rule
+      passes over them, a rule scoped to `meta.class.<attribute>` reaches
+      one by name, and the tag's name scopes its body as a class. A `.md`
+      file opts in through `[formats]`."
+    files:
+      .vale.ini: |
+        StylesPath = styles
+        MinAlertLevel = suggestion
+
+        [formats]
+        md = mdoc
+
+        [*.md]
+        T.Prose = YES
+        T.Title = YES
+        T.Callout = YES
+      styles/T/Prose.yml: |
+        extends: existence
+        message: "'%s' as prose"
+        level: error
+        nonword: true
+        raw:
+          - ZQX
+      styles/T/Title.yml: |
+        extends: existence
+        message: "'%s' in a title attribute"
+        scope: meta.class.title
+        level: error
+        nonword: true
+        raw:
+          - ZQX
+      styles/T/Callout.yml: |
+        extends: existence
+        message: "'%s' in a callout"
+        scope: text.class.callout
+        level: error
+        nonword: true
+        raw:
+          - ZQX
+      page.md: |
+        # Overview {% #overview %}
+
+        A ZQX in a paragraph.
+
+        {% callout type="ZQX" title="A ZQX in a title" %}
+        A ZQX in a callout.
+        {% /callout %}
+
+        {% card title="A ZQX on a card" %}
+        A ZQX on a card.
+        {% /card %}
+    args: page.md
+    exit: 1
+    want: |
+      page.md:3:3:T.Prose:'ZQX' as prose
+      page.md:5:32:T.Title:'ZQX' in a title attribute
+      page.md:6:3:T.Callout:'ZQX' in a callout
+      page.md:6:3:T.Prose:'ZQX' as prose
+      page.md:9:18:T.Title:'ZQX' in a title attribute
+      page.md:10:3:T.Prose:'ZQX' as prose
 
   - name: typst
     about: "#651 -- Typst parses through typst2vast, the compiler's own
       parser without its evaluator: markup is prose, code mode is masked,
       and a content block anywhere inside code is prose again"
     args: test.typ
-    requires: typst2vast
     exit: 0
     want: |
       test.typ:12:27:vale.Annotations:'TODO' left in text
@@ -452,13 +534,163 @@ cases:
 
         - A list item with ZQX inside.
     args: test.typ
-    requires: typst2vast
     exit: 1
     want: |
       test.typ:1:18:T.Head:heading
       test.typ:3:28:T.Strong:strong
       test.typ:3:49:T.Code:code
       test.typ:5:20:T.List:list
+
+  - name: latex
+    about: "LaTeX is read without running TeX: the title, sections,
+      paragraphs, footnotes, items, captions, cells and a theorem's body are
+      prose; the preamble, labels, citations, references, math, verbatim
+      text, options, lengths, comments and anything after the document's end
+      say nothing"
+    args: test.tex
+    exit: 0
+    want: |
+      test.tex:4:23:vale.Annotations:'TODO' left in text
+      test.tex:9:39:vale.Annotations:'XXX' left in text
+      test.tex:12:20:vale.Annotations:'TODO' left in text
+      test.tex:13:67:vale.Annotations:'XXX' left in text
+      test.tex:15:34:vale.Annotations:'TODO' left in text
+      test.tex:23:29:vale.Annotations:'XXX' left in text
+      test.tex:26:24:vale.Annotations:'TODO' left in text
+      test.tex:27:31:vale.Annotations:'XXX' left in text
+      test.tex:31:23:vale.Annotations:'TODO' left in text
+      test.tex:31:37:vale.Annotations:'XXX' left in text
+      test.tex:37:34:vale.Annotations:'TODO' left in text
+      test.tex:43:18:vale.Annotations:'XXX' left in text
+      test.tex:44:41:vale.Annotations:'TODO' left in text
+      test.tex:56:18:vale.Annotations:'TODO' left in text
+      test.tex:59:48:vale.Annotations:'XXX' left in text
+      test.tex:60:26:vale.Annotations:'XXX' left in text
+      test.tex:60:61:vale.Annotations:'XXX' left in text
+      test.tex:61:35:vale.Annotations:'TODO' left in text
+      test.tex:69:24:vale.Annotations:'TODO' left in text
+
+  - name: latex-scopes
+    about: LaTeX's headings, styled spans, code, list items and table cells
+      land in their Vale scopes, and a pattern to ignore is honored
+    files:
+      .vale.ini: |
+        StylesPath = styles
+        MinAlertLevel = suggestion
+
+        [*.tex]
+        TokenIgnores = (<<[^>]+>>)
+        T.Head = YES
+        T.Strong = YES
+        T.Code = YES
+        T.List = YES
+        T.Any = YES
+      styles/T/Head.yml: |
+        extends: existence
+        message: heading
+        level: error
+        nonword: true
+        scope: heading
+        raw:
+          - ZQX
+      styles/T/Strong.yml: |
+        extends: existence
+        message: strong
+        level: error
+        nonword: true
+        scope: strong
+        raw:
+          - ZQX
+      styles/T/Code.yml: |
+        extends: existence
+        message: code
+        level: error
+        nonword: true
+        scope: code
+        raw:
+          - ZQX
+      styles/T/List.yml: |
+        extends: existence
+        message: list
+        level: error
+        nonword: true
+        scope: list
+        raw:
+          - ZQX
+      styles/T/Any.yml: |
+        extends: existence
+        message: any
+        level: error
+        nonword: true
+        raw:
+          - QQQ
+      test.tex: |
+        \section{A heading with ZQX inside}
+
+        Plain prose with \textbf{a strong ZQX span} and \texttt{a raw ZQX span}.
+
+        \begin{itemize}
+          \item A list item with ZQX inside.
+        \end{itemize}
+
+        Ignored <<QQQ>> here, but caf\'e QQQ and ``QQQ''---QQQ are found.
+    args: test.tex
+    exit: 1
+    want: |
+      test.tex:1:25:T.Head:heading
+      test.tex:3:35:T.Strong:strong
+      test.tex:3:63:T.Code:code
+      test.tex:6:26:T.List:list
+      test.tex:9:34:T.Any:any
+      test.tex:9:44:T.Any:any
+      test.tex:9:52:T.Any:any
+
+  - name: latex-rewritten-words
+    about: a match on a word the reader rewrote -- an accent, an escape,
+      TeX's quotes and dashes -- is reported where the word starts in the
+      source, and display math opened by a shorthand such as `\be` is code
+    files:
+      .vale.ini: |
+        StylesPath = styles
+        MinAlertLevel = suggestion
+
+        [*.tex]
+        T.Word = YES
+        T.Quote = YES
+      styles/T/Word.yml: |
+        extends: existence
+        message: "'%s'"
+        level: error
+        tokens:
+          - Montréal
+          - Gödel
+          - R&D
+          - naïve
+          - pages 1–2
+          - ZQX
+      styles/T/Quote.yml: |
+        extends: existence
+        message: "'%s'"
+        level: error
+        nonword: true
+        raw:
+          - '“quoted”'
+      test.tex: |
+        In Montr\'eal, G\"odel did R\&D on ``quoted'' text, pages 1--2.
+        A na\"{\i}ve reader.
+        \be
+          ZQX = 1
+        \ee
+        \bea ZQX \eea and \eqn\label{ZQX}
+    args: test.tex
+    exit: 1
+    want: |
+      test.tex:1:4:T.Word:'Montréal'
+      test.tex:1:16:T.Word:'Gödel'
+      test.tex:1:28:T.Word:'R&D'
+      test.tex:1:36:T.Quote:'“quoted”'
+      test.tex:1:53:T.Word:'pages 1–2'
+      test.tex:2:3:T.Word:'naïve'
 
   - name: qdoc
     about: "#784 -- QDoc's commands are markup: topic lines, code blocks,
@@ -1824,7 +2056,6 @@ cases:
   - name: ignored-role-covers-alt-text
     about: "#1219 -- the same through Asciidoctor, where `role=\"vale-off\"`
       on an image becomes the class of the block around it"
-    requires: asciidoctor
     files:
       .vale.ini: |
         StylesPath = styles
@@ -1961,12 +2192,131 @@ cases:
     want: |
       doc.go:3:46:Vale.Spelling:Did you really mean 'detials'?
 
+  - name: sentence-in-code-comment
+    about: "A comment is prose, so a rule scoped to `sentence` or
+      `paragraph` reaches it, and a sentence that spans two comment lines
+      is one sentence. A rule with no scope still fires once."
+    files:
+      .vale.ini: |
+        StylesPath = styles
+        MinAlertLevel = suggestion
+
+        [*]
+        BasedOnStyles = T
+      styles/T/Long.yml: |
+        extends: occurrence
+        message: "more than 8 words"
+        level: error
+        scope: sentence
+        max: 8
+        token: \b(\w+)\b
+      styles/T/Bang.yml: |
+        extends: existence
+        message: "no exclamation marks"
+        level: error
+        scope: sentence
+        nonword: true
+        tokens:
+          - '\w!(?:\s|$)'
+      styles/T/Para.yml: |
+        extends: existence
+        message: "saw '%s' in a paragraph"
+        level: error
+        scope: paragraph
+        tokens:
+          - wombat
+      styles/T/Any.yml: |
+        extends: existence
+        message: "saw '%s'"
+        level: error
+        tokens:
+          - short
+      doc.go: |
+        package x
+
+        // A short one. This sentence has one two three four five six words.
+        var a = 1
+
+        // It works!
+        var b = 1
+
+        // This sentence starts on one line, and then
+        // it ends on the next. A wombat follows.
+        var c = 1
+    args: --output=line --no-exit doc.go
+    exit: 0
+    want: |
+      doc.go:3:6:T.Any:saw 'short'
+      doc.go:3:17:T.Long:more than 8 words
+      doc.go:6:11:T.Bang:no exclamation marks
+      doc.go:9:4:T.Long:more than 8 words
+      doc.go:10:27:T.Para:saw 'wombat' in a paragraph
+
+  - name: sentence-in-code-comment-delimiters
+    about: "The same rules reach a comment read by its delimiters, where
+      each line comment is a block of its own."
+    files:
+      .vale.ini: |
+        StylesPath = styles
+        MinAlertLevel = suggestion
+
+        [*]
+        BasedOnStyles = T
+      styles/T/Long.yml: |
+        extends: occurrence
+        message: "more than 8 words"
+        level: error
+        scope: sentence
+        max: 8
+        token: \b(\w+)\b
+      styles/T/Bang.yml: |
+        extends: existence
+        message: "no exclamation marks"
+        level: error
+        scope: sentence
+        nonword: true
+        tokens:
+          - '\w!(?:\s|$)'
+      styles/T/Para.yml: |
+        extends: existence
+        message: "saw '%s' in a paragraph"
+        level: error
+        scope: paragraph
+        tokens:
+          - wombat
+      styles/T/Any.yml: |
+        extends: existence
+        message: "saw '%s'"
+        level: error
+        tokens:
+          - short
+      doc.go: |
+        package x
+
+        // A short one. This sentence has one two three four five six words.
+        var a = 1
+
+        // It works!
+        var b = 1
+
+        // This sentence starts on one line, and then
+        // it ends on the next. A wombat follows.
+        var c = 1
+    env:
+      VALE_GRAMMARS_PATH: ""
+    args: --output=line --no-exit doc.go
+    exit: 0
+    contains: |
+      doc.go:3:6:T.Any:saw 'short'
+      doc.go:3:17:T.Long:more than 8 words
+      doc.go:6:11:T.Bang:no exclamation marks
+      doc.go:10:27:T.Para:saw 'wombat' in a paragraph
+
   - name: rst-url-and-link-text
     about: "A reStructuredText link's text is linted where it is written,
       and a bare URL is not linted at all. A spelling alert is placed by
       the block's own position, so a word in link text is no longer found
       inside the URL that follows it."
-    requires: rst2html
     files:
       .vale.ini: |
         StylesPath = styles
@@ -1990,7 +2340,6 @@ cases:
 
   - name: restructuredtext
     args: test.rst
-    requires: rst2html
     exit: 0
     want: |
       test.rst:4:34:vale.Annotations:'XXX' left in text

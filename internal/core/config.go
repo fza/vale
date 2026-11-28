@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	pathpkg "path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/errata-ai/ini"
 
 	"github.com/vale-cli/vale/v3/internal/glob"
@@ -41,6 +44,9 @@ var (
 	ScriptDir = filepath.Join(ConfigDir, "scripts")
 	ViewDir   = filepath.Join(ConfigDir, "views")
 	ScopeDir  = filepath.Join(ConfigDir, "scopes")
+	ModelDir  = filepath.Join(ConfigDir, "models")
+	// GrammarDir holds the tree-sitter grammars, one module per language.
+	GrammarDir = filepath.Join(ConfigDir, "grammars")
 )
 
 // ConfigDirs is a list of all directories that contain user-defined, non-style
@@ -55,13 +61,18 @@ var ConfigDirs = []string{
 	FilterDir,
 	ViewDir,
 	ScopeDir,
+	ModelDir,
+	GrammarDir,
 }
 
 // ConfigVars is a list of all supported environment variables.
 var ConfigVars = map[string]string{
-	"VALE_CONFIG_PATH": "Override the default search process by specifying a .vale.ini file.",
-	"VALE_STYLES_PATH": "Specify the location of the default StylesPath.",
-	"VALE_CACHE":       "Specify where to store the alerts of unchanged files.",
+	"VALE_CONFIG_PATH":   "Override the default search process by specifying a .vale.ini file.",
+	"VALE_STYLES_PATH":   "Specify the location of the default StylesPath.",
+	"VALE_CACHE":         "Specify where to store the alerts of unchanged files.",
+	"VALE_MODELS_URL":    "Where `vale sync` downloads language models from: a URL or a directory holding one archive per language.",
+	"VALE_GRAMMARS_PATH": "A directory of tree-sitter grammar modules, read when the StylesPath has none.",
+	"VALE_GRAMMARS_URL":  "Where `vale sync` downloads grammars from: a URL or a directory holding one archive per grammar.",
 }
 
 // ConfigNames is a list of all possible configuration file names.
@@ -197,8 +208,10 @@ type Config struct {
 	GChecks           map[string]bool              // Global checks
 	IgnoredClasses    []string                     // A list of HTML classes to ignore
 	IgnoredScopes     []string                     // A list of HTML tags to ignore
+	IgnoredPaths      []string                     // Globs, resolved against their .vale.ini, for paths never linted
 	MinAlertLevel     int                          // Lowest alert level to display
 	Vocab             []string                     // The active project
+	Grammars          []string                     // Tree-sitter grammars to sync: names, or ALL
 	RuleToLevel       map[string]string            // Single-rule level changes
 	RuleToParams      map[string]map[string]string // Single-rule scalar overrides
 	SBaseStyles       map[string][]string          // Syntax-specific base styles
@@ -239,8 +252,6 @@ type Config struct {
 	// Scopes are the named scopes found under `config/scopes`, by name.
 	Scopes       map[string]string `json:"-"`
 	scopesLoaded bool
-
-	NLPEndpoint string // An external API to call for NLP-related work.
 
 	// Command-line configuration
 	Flags *CLIFlags `json:"-"`
@@ -367,6 +378,31 @@ type Vocabulary struct {
 	Rejected []string
 }
 
+// ViewFor returns the View that applies to a file and the section it came
+// from. Sections are visited in the order they were written, so when two
+// match -- `[*.yml]` and `[*.openapi.yml]` -- the later one wins, as it does
+// for every other per-file setting (#965). A View registered under a key that
+// is no section, as the test runner does, comes first. See #1235.
+func (c *Config) ViewFor(held map[string]bool, names ...string) (string, *View) {
+	var order []string
+	for key := range c.Views {
+		if !StringInSlice(key, c.RuleKeys) {
+			order = append(order, key)
+		}
+	}
+	sort.Strings(order)
+	order = append(order, c.RuleKeys...)
+
+	var sec string
+	var found *View
+	for _, key := range order {
+		if view, ok := c.Views[key]; ok && c.SectionApplies(key, held, names...) {
+			sec, found = key, view
+		}
+	}
+	return sec, found
+}
+
 // SectionVocabs names every vocabulary some section uses.
 func (c *Config) SectionVocabs() []string {
 	var names []string
@@ -430,7 +466,9 @@ func GetPackages(src string) ([]string, error) {
 	if err != nil {
 		return packages, err
 	}
-	uCfg, err := ini.Load(b)
+	// Read as the configuration is: `#` starts a comment only after a
+	// space, so a package's `#sha256:` digest is part of its value.
+	uCfg, err := ini.LoadSources(ini.LoadOptions{SpaceBeforeInlineComment: true}, b)
 	if err != nil {
 		return packages, err
 	}
@@ -485,4 +523,38 @@ func (c *Config) SphinxNames(key string) []string {
 		}
 	}
 	return out
+}
+
+// IsIgnoredPath reports whether path, or a directory it is in, matches one of
+// the IgnoredPaths globs. An absolute glob is matched against the absolute
+// path; a relative one, from a configuration with no file, against the path
+// as given.
+func (c *Config) IsIgnoredPath(path string) bool {
+	if len(c.IgnoredPaths) == 0 || path == "" {
+		return false
+	}
+
+	rel := filepath.ToSlash(filepath.Clean(path))
+	abs := rel
+	if a, err := filepath.Abs(path); err == nil {
+		abs = filepath.ToSlash(a)
+	}
+
+	for _, pat := range c.IgnoredPaths {
+		target := rel
+		if filepath.IsAbs(filepath.FromSlash(pat)) {
+			target = abs
+		}
+		for p := target; ; {
+			if ok, _ := doublestar.Match(pat, p); ok {
+				return true
+			}
+			parent := pathpkg.Dir(p)
+			if parent == p || parent == "." {
+				break
+			}
+			p = parent
+		}
+	}
+	return false
 }

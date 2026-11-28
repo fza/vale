@@ -3,6 +3,7 @@ package check
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jdkato/prose/v3/tag"
 	"github.com/mitchellh/mapstructure"
@@ -117,6 +118,9 @@ type Sequence struct {
 	// This matters more here than elsewhere: Run tags the block before it does
 	// anything else, so ruling the rule out first skips the tagger too.
 	filter []string
+
+	// anchorAt is the token whose matches seed the search; see anchor.
+	anchorAt int
 }
 
 // NewSequence creates a new rule from the provided `baseCheck`.
@@ -231,6 +235,7 @@ func NewSequence(cfg *core.Config, generic baseCheck, path string) (Sequence, er
 
 	rule.Definition.Scope = sentenceScope(rule.Definition.Scope)
 	rule.filter = rule.literals()
+	rule.anchorAt = rule.pickAnchor()
 
 	return rule, nil
 }
@@ -256,6 +261,34 @@ func beginsInside(spans [][]int, pos int) bool {
 		}
 	}
 	return false
+}
+
+// pickAnchor returns the token to search from: the one with the most
+// selective required literal, so a sequence that opens on `\S+` and then
+// names a word is searched for at that word. Every match places each token at
+// a fixed distance from the others, so any token finds the same matches; a
+// `skip` or `min` loosens that, and such a rule keeps its first pattern.
+// 0 means anchor's default.
+func (s *Sequence) pickAnchor() int {
+	first, best, weight := -1, 0, 0
+	for i, tok := range s.Tokens {
+		if tok.Skip > 0 || tok.Min > 1 {
+			return 0
+		}
+		if tok.Negate || tok.Pattern == "" {
+			continue
+		}
+		w := rx.Weight(rx.Required(tok.Pattern))
+		if first < 0 {
+			first, best, weight = i, i, w
+		} else if w > weight {
+			best, weight = i, w
+		}
+	}
+	if best == first {
+		return 0
+	}
+	return best
 }
 
 // literals derives the strongest requirement any single token provides.
@@ -348,8 +381,10 @@ func tokensMatch(token NLPToken, word tag.Token) bool {
 		token.tokenRe.MatchStringStd(word.Text) == token.Negate
 
 	// A universal tag that Penn cannot express also restricts which words
-	// qualify -- `upos: AUX` is "a verb, and one of these words".
-	if token.wordRe != nil && token.wordRe.MatchStringStd(word.Text) == token.Negate {
+	// qualify -- `upos: AUX` is "a verb, and one of these words". Only for
+	// Penn-tagged words: a universal tagger has already said AUX.
+	if token.wordRe != nil && !isUniversalTag(word.Tag) &&
+		token.wordRe.MatchStringStd(word.Text) == token.Negate {
 		return false
 	}
 
@@ -528,13 +563,13 @@ func stepsToString(steps []string) string {
 
 // locate returns the span of a match within txt, plus the matched text.
 //
-// When the tokens carry offsets, the span is taken straight from them, so it
-// is exact even when the sequence occurs more than once or the source spacing
-// is irregular. Without offsets we fall back to rebuilding the text and
-// searching for it, which is what Vale did before tokens had positions; that
-// path returns nil rather than a negative span when the search fails.
-func (s Sequence) locate(txt string, words []tag.Token, m match, positioned bool) ([]int, string) {
-	if positioned && m.hi < len(words) {
+// The span is taken straight from the tokens' offsets, so it is exact even
+// when the sequence occurs more than once or the source spacing is irregular.
+// A match that runs past the tokens, or whose offsets don't line up with the
+// text, falls back to rebuilding its text and searching for it; that path
+// returns nil rather than a negative span when the search fails.
+func (s Sequence) locate(txt string, words []tag.Token, m match) ([]int, string) {
+	if m.hi < len(words) {
 		lo, hi := m.lo, m.hi
 		if tlo, thi, ok := s.targetRange(m); ok {
 			lo, hi = tlo, thi
@@ -654,10 +689,6 @@ func (s Sequence) Run(blk nlp.Block, f *core.File, cfg *core.Config) ([]core.Ale
 		return nil, terr
 	}
 
-	// A remote NLP endpoint returns text and tags only, so we have no offsets
-	// to work from and have to fall back to locating the match by its text.
-	positioned := f.NLP.Endpoint == ""
-
 	txt := blk.Text
 	excluded := s.exceptionSpans(txt)
 
@@ -674,7 +705,7 @@ func (s Sequence) Run(blk nlp.Block, f *core.File, cfg *core.Config) ([]core.Ale
 				history = append(history, m.index)
 
 				if m.ok() {
-					span, seq := s.locate(txt, words, m, positioned)
+					span, seq := s.locate(txt, words, m)
 					if span == nil {
 						// We matched but cannot say where; reporting a bogus
 						// span is worse than reporting nothing.
@@ -694,6 +725,7 @@ func (s Sequence) Run(blk nlp.Block, f *core.File, cfg *core.Config) ([]core.Ale
 					// back to the whole line (#1202). Only a block with neither
 					// is left to be located by searching, which resolves every
 					// repeat of a sentence to the first one.
+					local := span
 					absolute := blk.Offset >= 0
 					if absolute {
 						span = []int{blk.Offset + span[0], blk.Offset + span[1]}
@@ -714,6 +746,12 @@ func (s Sequence) Run(blk nlp.Block, f *core.File, cfg *core.Config) ([]core.Ale
 					a.Message, a.Description = formatMessages(s.Message,
 						s.Description, m.text...)
 					a.Offset = offset
+					if absolute && local[1] <= len(txt) {
+						// Where it is in the block, so a memo can place it
+						// again when the block moves; see Reanchor.
+						a.BlockSpan = []int{utf8.RuneCountInString(txt[:local[0]]),
+							utf8.RuneCountInString(txt[:local[1]])}
+					}
 
 					if err := resolveFix(&a, cfg); err != nil {
 						return alerts, err
@@ -741,6 +779,9 @@ func (s Sequence) Run(blk nlp.Block, f *core.File, cfg *core.Config) ([]core.Ale
 // directly. Failing that any tagged token will do -- without this, a rule made
 // only of tags matched nothing at all, silently.
 func (s Sequence) anchor() (int, NLPToken, bool) {
+	if s.anchorAt > 0 {
+		return s.anchorAt, s.Tokens[s.anchorAt], true
+	}
 	for i, tok := range s.Tokens {
 		if !tok.Negate && tok.Pattern != "" {
 			return i, tok, true

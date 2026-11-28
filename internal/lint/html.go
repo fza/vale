@@ -10,6 +10,9 @@ import (
 	"github.com/vale-cli/vale/v3/internal/core"
 )
 
+// orgExample is how Org marks text the converter must leave alone.
+var orgExample = "\n#+BEGIN_EXAMPLE\n$1\n#+END_EXAMPLE\n"
+
 var reFrontMatter = regexp.MustCompile(
 	`^(?s)(?:---|\+\+\+)\n(.+?)\n(?:---|\+\+\+)`)
 
@@ -62,9 +65,11 @@ var blockDelimiters = map[string]string{
 	".md":   "\n```\n$1\n```\n",
 	".mdx":  "\n```\n$1\n```\n",
 	".myst": "\n```\n$1\n```\n",
+	".mdoc": "\n```\n$1\n```\n",
 	".qdoc": "\n\\code\n$1\n\\endcode\n",
 	".qmd":  "\n```\n$1\n```\n",
 	".rst":  "\n::\n\n%s\n",
+	".tex":  "\n\\begin{verbatim}\n$1\n\\end{verbatim}\n",
 	".typ":  "\n```\n$1\n```\n",
 	".org":  orgExample,
 }
@@ -118,9 +123,11 @@ var inlineDelimiters = map[string]string{
 	".md":   "`$1`",
 	".mdx":  "`$1`",
 	".myst": "`$1`",
+	".mdoc": "`$1`",
 	".qdoc": `\c {$1}`,
 	".qmd":  "`$1`",
 	".rst":  "``$1``",
+	".tex":  "\\verb\x1f$1\x1f",
 	".typ":  "`$1`",
 	".org":  "=$1=",
 }

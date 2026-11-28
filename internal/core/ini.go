@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/errata-ai/ini"
 
 	"github.com/vale-cli/vale/v3/internal/glob"
@@ -314,11 +316,11 @@ var syntaxOpts = map[string]func(string, *ini.Section, *Config) error{
 
 		return nil
 	},
-	"IgnorePatterns": func(label string, sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"IgnorePatterns": func(label string, sec *ini.Section, cfg *Config) error {
 		cfg.BlockIgnores[label] = sec.Key("IgnorePatterns").Strings(",")
 		return nil
 	},
-	"BlockIgnores": func(label string, sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"BlockIgnores": func(label string, sec *ini.Section, cfg *Config) error {
 		cfg.BlockIgnores[label] = patternsWithShadows(sec.Key("BlockIgnores"))
 		return nil
 	},
@@ -336,17 +338,17 @@ var syntaxOpts = map[string]func(string, *ini.Section, *Config) error{
 		return nil
 
 	},
-	"TokenIgnores": func(label string, sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"TokenIgnores": func(label string, sec *ini.Section, cfg *Config) error {
 		cfg.TokenIgnores[label] = patternsWithShadows(sec.Key("TokenIgnores"))
 		return nil
 	},
-	"Transform": func(label string, sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"Transform": func(label string, sec *ini.Section, cfg *Config) error {
 		candidate := sec.Key("Transform").String()
 		cfg.Stylesheets[label] = system.DeterminePath(cfg.FS, cfg.ConfigFile(), candidate)
 		return nil
 
 	},
-	"Lang": func(label string, sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"Lang": func(label string, sec *ini.Section, cfg *Config) error {
 		cfg.FormatToLang[label] = sec.Key("Lang").String()
 		return nil
 	},
@@ -400,6 +402,11 @@ var globalOpts = map[string]func(*ini.Section, *Config){
 }
 
 var coreOpts = map[string]func(*ini.Section, *Config) error{
+	// The language of every file a section doesn't set one for.
+	"Lang": func(sec *ini.Section, cfg *Config) error {
+		cfg.FormatToLang["*"] = sec.Key("Lang").String()
+		return nil
+	},
 	"StylesPath": func(sec *ini.Section, cfg *Config) error {
 		paths := sec.Key("StylesPath").ValueWithShadows()
 		for _, path := range paths {
@@ -438,20 +445,40 @@ var coreOpts = map[string]func(*ini.Section, *Config) error{
 		}
 		return nil
 	},
-	"IgnoredScopes": func(sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"IgnoredScopes": func(sec *ini.Section, cfg *Config) error {
 		cfg.IgnoredScopes = mergeValues(sec.Key("IgnoredScopes").StringsWithShadows(","))
 		return nil
 	},
-	"WordTemplate": func(sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"WordTemplate": func(sec *ini.Section, cfg *Config) error {
 		cfg.WordTemplate = sec.Key("WordTemplate").String()
 		return nil
 	},
-	"SkippedScopes": func(sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"SkippedScopes": func(sec *ini.Section, cfg *Config) error {
 		cfg.SkippedScopes = mergeValues(sec.Key("SkippedScopes").StringsWithShadows(","))
 		return nil
 	},
-	"IgnoredClasses": func(sec *ini.Section, cfg *Config) error { //nolint:unparam
+	"IgnoredPaths": func(sec *ini.Section, cfg *Config) error {
+		cfg.IgnoredPaths = nil
+		for _, v := range sec.Key("IgnoredPaths").ValueWithShadows() {
+			for _, pat := range splitPatterns(v) {
+				if !doublestar.ValidatePattern(pat) {
+					invalid := func(v string) bool { return !doublestar.ValidatePattern(v) }
+					return NewE201FromKey(cfg, "IgnoredPaths", invalid,
+						"This IgnoredPaths entry isn't a valid glob.")
+				}
+				cfg.IgnoredPaths = append(cfg.IgnoredPaths, pat)
+			}
+		}
+		return nil
+	},
+	"IgnoredClasses": func(sec *ini.Section, cfg *Config) error {
 		cfg.IgnoredClasses = mergeValues(sec.Key("IgnoredClasses").StringsWithShadows(","))
+		return nil
+	},
+	"Grammars": func(sec *ini.Section, cfg *Config) error {
+		// Present but empty, `Grammars = NONE`, is an empty list rather
+		// than nil: sync infers grammars only when the key is absent.
+		cfg.Grammars = valuesAfterNone(sec.Key("Grammars"))
 		return nil
 	},
 	"Vocab": func(sec *ini.Section, cfg *Config) error {
@@ -463,25 +490,30 @@ var coreOpts = map[string]func(*ini.Section, *Config) error{
 		}
 		return nil
 	},
-	"NLPEndpoint": func(sec *ini.Section, cfg *Config) error { //nolint:unparam
-		cfg.NLPEndpoint = sec.Key("NLPEndpoint").MustString("")
-
-		values := sec.Key("NLPEndpoint").StringsWithShadows(",")
-		if len(values) > 0 {
-			cfg.NLPEndpoint = values[len(values)-1]
-		}
-
-		return nil
-	},
 }
 
 func expandPaths(file *ini.File, source interface{}) {
 	var path string
-
-	switch s := source.(type) {
-	case string:
+	if s, ok := source.(string); ok {
 		abs, _ := filepath.Abs(s)
 		path = filepath.Dir(abs)
+	}
+	if key, err := file.Section("").GetKey("IgnoredPaths"); err == nil {
+		// IgnoredPaths names the project's files, so `.config/vale.ini`'s
+		// are relative to the project, not to `.config/`.
+		base := path
+		if filepath.Base(base) == ".config" {
+			base = filepath.Dir(base)
+		}
+		var pats []string
+		for _, pat := range splitPatterns(key.Value()) {
+			pats = append(pats, resolveIgnored(pat, base))
+		}
+		key.SetValue(strings.Join(pats, ","))
+	}
+
+	switch source.(type) {
+	case string:
 		if filepath.Base(path) == PipeDir {
 			// A package's StylesPath named the styles it shipped with, which
 			// sync has since merged into the project's. Resolved from here it
@@ -508,6 +540,48 @@ func expandPaths(file *ini.File, source interface{}) {
 			}
 		}
 	}
+}
+
+// resolveIgnored makes an IgnoredPaths glob absolute, against the directory
+// of the file that set it, or leaves it relative when there is no file. As
+// in .gitignore, a pattern with no slash but a trailing one matches at any
+// depth.
+func resolveIgnored(pat, dir string) string {
+	pat = filepath.ToSlash(pat)
+	if trimmed := strings.TrimSuffix(pat, "/"); !strings.Contains(trimmed, "/") {
+		pat = "**/" + trimmed
+	} else {
+		pat = trimmed
+	}
+	if dir == "" || filepath.IsAbs(filepath.FromSlash(pat)) {
+		return pat
+	}
+	return filepath.ToSlash(dir) + "/" + pat
+}
+
+// splitPatterns splits a comma-separated list of globs, leaving the commas
+// inside a brace group alone.
+func splitPatterns(s string) []string {
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) {
+			switch s[i] {
+			case '{':
+				depth++
+			case '}':
+				depth = max(depth-1, 0)
+			}
+			if s[i] != ',' || depth > 0 {
+				continue
+			}
+		}
+		if pat := strings.TrimSpace(s[start:i]); pat != "" {
+			out = append(out, pat)
+		}
+		start = i + 1
+	}
+	return out
 }
 
 func shadowMerge(primary *ini.File, secondary *ini.File) {
@@ -660,8 +734,14 @@ func processConfig(uCfg *ini.File, cfg *Config, dry bool) (*ini.File, error) {
 	adoc := uCfg.Section("asciidoctor")
 	sphinx := uCfg.Section("sphinx")
 
+	// StylesPath goes first: other keys, such as Vocab, are found under it.
+	keys := core.KeyStrings()
+	sort.SliceStable(keys, func(i, j int) bool {
+		return keys[i] == "StylesPath" && keys[j] != "StylesPath"
+	})
+
 	// Default settings
-	for _, k := range core.KeyStrings() {
+	for _, k := range keys {
 		if f, found := coreOpts[k]; found {
 			if err := f(core, cfg); err != nil && !dry {
 				return nil, err
@@ -708,9 +788,9 @@ func processConfig(uCfg *ini.File, cfg *Config, dry bool) (*ini.File, error) {
 	for _, k := range global.KeyStrings() {
 		if k == "Vocab" {
 			continue // read below, once every rule setting is known
-		} else if _, option := coreOpts[k]; option {
-			return nil, NewE201FromTarget(fmt.Sprintf(coreError, k), k, cfg.RootINI)
 		} else if f, found := globalOpts[k]; found {
+			// Before the core check: `Lang` is both, and `[*]` is one of
+			// its places.
 			f(global, cfg)
 		} else if _, found = syntaxOpts[k]; found {
 			msg := fmt.Sprintf("'%s' is a syntax-specific option", k)

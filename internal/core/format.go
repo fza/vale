@@ -3,10 +3,12 @@ package core
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/vale-cli/vale/v3/internal/glob"
+	"github.com/vale-cli/vale/v3/internal/system"
 )
 
 // TestFileSuffixes name the YAML that holds a rule's test cases rather than a
@@ -29,6 +31,27 @@ func IsTestFile(name string) bool {
 	return false
 }
 
+// RuleExtensions are the extensions a rule file may have, in order of
+// preference: a rule written as both `Rule.yml` and `Rule.yaml` is read from
+// `Rule.yml`. See #1217.
+var RuleExtensions = []string{".yml", ".yaml"}
+
+// HasRuleExt reports whether a file name ends in one of RuleExtensions.
+func HasRuleExt(name string) bool {
+	return slices.Contains(RuleExtensions, filepath.Ext(name))
+}
+
+// FindRuleFile returns the file that defines the rule at stem -- its path
+// without an extension -- trying each of RuleExtensions in turn.
+func FindRuleFile(fsys system.FS, stem string) (string, bool) {
+	for _, ext := range RuleExtensions {
+		if path := stem + ext; fsys.Exists(path) {
+			return path, true
+		}
+	}
+	return "", false
+}
+
 // CommentsByNormedExt determines what parts of a file we should lint -- e.g.,
 // we only want to lint ; comments in a Clojure file.
 //
@@ -38,6 +61,10 @@ func IsTestFile(name string) bool {
 //
 // Only Clojure (no bundled grammar uses `;` comments) and PowerShell (a
 // stand-in grammar would lose `<# #>` block interiors) remain here.
+// CommentsByNormedExt is how each code format's comments are found when
+// its tree-sitter grammar is not installed: the pattern of a line comment,
+// and of a block comment's first and last lines. `$^` matches nothing, for
+// a form the language lacks.
 var CommentsByNormedExt = map[string]map[string]string{
 	".clj": {
 		"inline":     `(;+.+)`,
@@ -49,7 +76,69 @@ var CommentsByNormedExt = map[string]map[string]string{
 		"blockStart": `(<#.*)`,
 		"blockEnd":   `(.*#>)`,
 	},
+	".c":     cStyleComments,
+	".cpp":   cStyleComments,
+	".cs":    cStyleComments,
+	".go":    cStyleComments,
+	".java":  cStyleComments,
+	".js":    cStyleComments,
+	".kt":    cStyleComments,
+	".proto": cStyleComments,
+	".qml":   cStyleComments,
+	".rs":    cStyleComments,
+	".ts":    cStyleComments,
+	".css": {
+		"inline":     `$^`,
+		"blockStart": `(/\*.*)`,
+		"blockEnd":   `(.*\*/)`,
+	},
+	".php": {
+		"inline":     `((?://|#).+)`,
+		"blockStart": `(/\*.*)`,
+		"blockEnd":   `(.*\*/)`,
+	},
+	".ex": hashComments,
+	".r":  hashComments,
+	".py": {
+		"inline":     `(#.+)`,
+		"blockStart": `(^\s*["']{3}.*)`,
+		"blockEnd":   `(.*["']{3}\s*$)`,
+	},
+	".rb": {
+		"inline":     `(#.+)`,
+		"blockStart": `(^=begin.*)`,
+		"blockEnd":   `(^=end.*)`,
+	},
+	".jl": {
+		"inline":     `(#.+)`,
+		"blockStart": `(#=.*)`,
+		"blockEnd":   `(.*=#)`,
+	},
+	".lua": {
+		"inline":     `(--.+)`,
+		"blockStart": `(--\[\[.*)`,
+		"blockEnd":   `(.*\]\])`,
+	},
+	".hs": {
+		"inline":     `(--.+)`,
+		"blockStart": `(\{-.*)`,
+		"blockEnd":   `(.*-\})`,
+	},
 }
+
+// cStyleComments and hashComments are the two shapes most languages share.
+var (
+	cStyleComments = map[string]string{
+		"inline":     `(//.+)`,
+		"blockStart": `(/\*.*)`,
+		"blockEnd":   `(.*\*/)`,
+	}
+	hashComments = map[string]string{
+		"inline":     `(#.+)`,
+		"blockStart": `$^`,
+		"blockEnd":   `$^`,
+	}
+)
 
 // FormatByExtension associates a file extension with its "normed" extension
 // and its format (markup, code or text).
@@ -75,6 +164,7 @@ var FormatByExtension = map[string][]string{
 	`\.(?:lua)$`:                             {".lua", "code"},
 	`\.(?:md|mdown|markdown|markdn|[Rr]md)$`: {".md", "markup"},
 	`\.(?:mdx)$`:                             {".mdx", "markup"},
+	`\.(?:mdoc|markdoc)$`:                    {".mdoc", "markup"},
 	`\.(?:myst)$`:                            {".myst", "markup"},
 	`\.(?:qdoc|qdocinc)$`:                    {".qdoc", "markup"},
 	`\.(?:qmd)$`:                             {".qmd", "markup"},
@@ -91,6 +181,7 @@ var FormatByExtension = map[string][]string{
 	`\.(?:sass|scss|less)$`: {".c", "code"},
 	`\.(?:scala|sbt)$`:      {".c", "code"},
 	`\.(?:swift)$`:          {".c", "code"},
+	`\.(?:tex|ltx|latex)$`:  {".tex", "markup"},
 	`\.(?:ts|tsx|mts|cts)$`: {".ts", "code"},
 	`\.(?:typ)$`:            {".typ", "markup"},
 	`\.(?:vue)$`:            {".vue", "code"},

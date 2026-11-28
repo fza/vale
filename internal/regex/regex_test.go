@@ -1,8 +1,13 @@
 package regex
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/jdkato/regexp2/v2"
 )
 
 // A group that did not take part is -1, -1; an empty match at the start of
@@ -30,5 +35,57 @@ func TestFindAllStringSubmatchIndexEmptyMatch(t *testing.T) {
 				t.Errorf("%q on %q = %v, want %v", c.expr, c.s, got, c.want)
 			}
 		})
+	}
+}
+
+// A pattern's prefilter is worked out when it is first asked, not when the
+// pattern is compiled: a rule that splits its tokens never asks the joined
+// pattern, and reading it again cost a quarter of a large style's load.
+func TestPrefilterIsDerivedOnFirstUse(t *testing.T) {
+	re := MustCompile(`\bfoo(?:bar|baz)\b`)
+	if re.tests.set != nil {
+		t.Fatal("the prefilter was derived at compile time")
+	}
+	if re.MightMatch("nothing here") {
+		t.Error("a subject without the literal passed")
+	}
+	if !re.MightMatch("a foobar here") {
+		t.Error("a subject with the literal was ruled out")
+	}
+	if re.tests.set == nil {
+		t.Error("the prefilter was not kept after its first use")
+	}
+	if !(&Regexp{}).MightMatch("anything") {
+		t.Error("an unset pattern ruled a subject out")
+	}
+}
+
+// A vocabulary's pattern joins every term into one alternation; past the
+// default stack limit, Compile fails the match and CompileList does not.
+func TestCompileListLongAlternation(t *testing.T) {
+	terms := make([]string, 0, 20001)
+	for i := range 20000 {
+		terms = append(terms, fmt.Sprintf("term%d", i))
+	}
+	terms = append(terms, "Ceph")
+	expr := `\b(?:` + strings.Join(terms, "|") + `)\b`
+
+	if re, err := Compile(expr); err != nil {
+		t.Fatal(err)
+	} else if _, err = re.MatchString("Ceph"); !errors.Is(err, regexp2.ErrBacktrackingStackLimit) {
+		t.Fatalf("Compile matched without the stack limit (%v); the test no longer reaches it", err)
+	}
+
+	re, err := CompileList(expr, len(terms))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"Ceph", "a term19999 b"} {
+		if ok, merr := re.MatchString(s); merr != nil || !ok {
+			t.Errorf("MatchString(%q) = %v, %v; want true, nil", s, ok, merr)
+		}
+	}
+	if ok, _ := re.MatchString("Cephx"); ok {
+		t.Error(`MatchString("Cephx") = true; want false`)
 	}
 }

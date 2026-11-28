@@ -2,8 +2,10 @@ package nlp
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
+	"github.com/jdkato/prose/v3/models"
 	"github.com/jdkato/prose/v3/segment"
 	"github.com/jdkato/prose/v3/tag"
 	"github.com/jdkato/prose/v3/tokenize"
@@ -21,27 +23,129 @@ type TaggedWord struct {
 // WordTokenizer splits text into words.
 var WordTokenizer = NewIterTokenizer()
 
-// segmenter is loaded on first use: the punkt model costs time and memory to
-// build, and most Vale runs never segment anything.
-var punktSegmenter = sync.OnceValue(func() *segment.Segmenter {
-	s, err := segment.New()
-	if err != nil {
-		panic("nlp: loading the sentence segmentation model: " + err.Error())
-	}
-	return s
-})
-
-// sentenceTokenizer defers loading the punkt model until something is actually
-// segmented, while keeping the `SentenceTokenizer.Segment(...)` call shape.
-type sentenceTokenizer struct{}
-
-// Segment splits text into sentences.
-func (sentenceTokenizer) Segment(text string) []string {
-	return punktSegmenter().SegmentText(text)
+// A LanguageModel is what a language's model archive holds, as `vale sync`
+// installs it under config/models/<lang>: the part-of-speech model, where the
+// language has one, and the sentence-segmentation model with the
+// abbreviations added to it, where it has one. Either may be absent.
+type LanguageModel struct {
+	Tagger        []byte
+	Segmenter     []byte
+	Abbreviations []string
 }
 
-// SentenceTokenizer splits text into sentences.
+// A registered language builds each of its models on first use, so that
+// reading a configuration that names ten languages costs nothing until one
+// of them is linted.
+type languageEntry struct {
+	model LanguageModel
+
+	taggerOnce sync.Once
+	tagger     *tag.Tagger
+	taggerErr  error
+
+	segOnce sync.Once
+	seg     *segment.Segmenter
+	segErr  error
+}
+
+// languages holds the model each configured language was given, by tag.
+var languages sync.Map // lang -> *languageEntry
+
+// RegisterLanguage makes a language's models available to Segment and
+// TaggerFor. The configuration finds the files and reads them through its own
+// filesystem; this package only ever sees the bytes.
+//
+// Registering a language again replaces its models, so a configuration read
+// twice -- as the language server reads it -- lints with the files it has
+// now.
+func RegisterLanguage(lang string, model LanguageModel) {
+	lang = normalizeLang(lang)
+	languages.Store(lang, &languageEntry{model: model})
+	segmenters.Delete(lang)
+}
+
+// languageFor returns the registered entry for lang, trying the base
+// language when the full tag ("pt-BR") has nothing of its own.
+func languageFor(lang string) (*languageEntry, bool) {
+	if e, ok := languages.Load(lang); ok {
+		return e.(*languageEntry), true
+	}
+	base, _, _ := strings.Cut(lang, "-")
+	if e, ok := languages.Load(base); ok {
+		return e.(*languageEntry), true
+	}
+	return nil, false
+}
+
+// segmenters holds one sentence segmenter per language, built on first use:
+// a model costs time and memory to load, and most Vale runs never segment
+// anything.
+var segmenters sync.Map // lang -> *segment.Segmenter
+
+// segmenterFor returns the segmenter for lang, loading its model once.
+//
+// English is the default. A language with a registered model gets that; one
+// without gets prose's rule-based segmenter, which is never an error, so the
+// only failure here is a model that will not load -- a bug, not a
+// configuration mistake.
+func segmenterFor(lang string) *segment.Segmenter {
+	lang = normalizeLang(lang)
+	if s, ok := segmenters.Load(lang); ok {
+		return s.(*segment.Segmenter)
+	}
+
+	var s *segment.Segmenter
+	var err error
+	if e, ok := languageFor(lang); ok && e.model.Segmenter != nil {
+		e.segOnce.Do(func() {
+			e.seg, e.segErr = segment.FromBytes(e.model.Segmenter, e.model.Abbreviations...)
+		})
+		s, err = e.seg, e.segErr
+	} else {
+		s, err = segment.ForLanguage(lang)
+	}
+	if err != nil {
+		panic("nlp: loading the sentence segmentation model for " + lang + ": " + err.Error())
+	}
+	actual, _ := segmenters.LoadOrStore(lang, s)
+	return actual.(*segment.Segmenter)
+}
+
+// Segment splits text into the sentences of the given language.
+func Segment(lang, text string) []string {
+	return segmenterFor(lang).SegmentText(text)
+}
+
+// sentenceTokenizer defers loading the English model until something is
+// actually segmented, while keeping the `SentenceTokenizer.Segment(...)` call
+// shape.
+type sentenceTokenizer struct{}
+
+// Segment splits English text into sentences. Callers that know the
+// language should use the Segment function instead.
+func (sentenceTokenizer) Segment(text string) []string {
+	return Segment("en", text)
+}
+
+// SentenceTokenizer splits English text into sentences.
 var SentenceTokenizer sentenceTokenizer
+
+// normalizeLang lower-cases a language tag, accepts an underscore for the
+// hyphen as locale names write it, and treats an empty tag as English.
+func normalizeLang(lang string) string {
+	lang = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-"))
+	if lang == "" {
+		return "en"
+	}
+	return lang
+}
+
+// IsEnglish reports whether lang names English, the language Vale assumes
+// when none is set.
+func IsEnglish(lang string) bool {
+	lang = normalizeLang(lang)
+	return lang == "en" || strings.HasPrefix(lang, "en-") || strings.HasPrefix(lang, "en_")
+}
 
 // taggers holds one tagger per model, built on first use.
 //
@@ -56,7 +160,9 @@ var (
 // reading its dictionary from path.
 //
 // The dictionary is Vale's existing asset kind, so a model ships, syncs and
-// resolves the same way a spelling dictionary does.
+// resolves the same way a spelling dictionary does. Words the dictionary does
+// not know fall back to prose's English tagger, since a dictionary carries no
+// language of its own.
 func RegisterModel(name, path string) error {
 	taggersMu.Lock()
 	defer taggersMu.Unlock()
@@ -90,14 +196,16 @@ func RegisterModel(name, path string) error {
 	return nil
 }
 
-// TaggerFor returns the tagger a rule asked for.
+// TaggerFor returns the tagger a rule asked for, or the language's own when
+// the rule named none.
 //
 // An unknown name is an error rather than a quiet fallback: a rule written
 // against one tagger reads differently under another, so substituting one
-// would change what the rule means.
-func TaggerFor(name string) (tag.Interface, error) {
+// would change what the rule means. So is a language prose has no model for:
+// English tags on German text are not tags, they are noise.
+func TaggerFor(name, lang string) (tag.Interface, error) {
 	if name == "" {
-		return tagger()
+		return taggerForLanguage(normalizeLang(lang))
 	}
 
 	taggersMu.Lock()
@@ -111,49 +219,61 @@ func TaggerFor(name string) (tag.Interface, error) {
 	return t, nil
 }
 
-// tagger is prose's own, used by every rule that does not name a model.
+// taggerForLanguage returns the tagger for a language: English's, which is
+// built in; a registered model's; or, failing both, whatever prose has linked.
 //
-// sync.OnceValues rather than a nil check: Vale lints files concurrently, so
-// a plain check-then-assign here is a data race.
-var tagger = sync.OnceValues(func() (tag.Interface, error) { return tag.Open("") })
+// A language with nothing is reported with what to do about it, which
+// depends on whether prose publishes a model for it at all.
+func taggerForLanguage(lang string) (tag.Interface, error) {
+	if IsEnglish(lang) {
+		return tag.New()
+	}
+	if e, ok := languageFor(lang); ok && e.model.Tagger != nil {
+		e.taggerOnce.Do(func() {
+			e.tagger, e.taggerErr = tag.FromBytes(e.model.Tagger)
+		})
+		return e.tagger, e.taggerErr
+	}
+	if t, err := tag.ForLanguage(lang); err == nil {
+		return t, nil
+	}
 
-// wordTokenizer splits a sentence into positioned words for tagging.
-//
-// prose's tokenizer rather than the Treebank one: Treebank rewrites the text
-// as it splits (quotes become “ and ”), so its tokens are not substrings of
-// the source and cannot carry offsets. Callers such as the `sequence` check
-// need to know where a token actually is.
-var wordTokenizer = sync.OnceValue(func() *tokenize.Tokenizer {
-	return tokenize.New()
-})
+	if info, ok := models.Lookup(lang); ok && info.Tagger {
+		return nil, fmt.Errorf("no model for language %q in the StylesPath; run 'vale sync' to download it", lang)
+	}
+	var tagged []string
+	for _, info := range models.Published {
+		if info.Tagger {
+			tagged = append(tagged, info.Language)
+		}
+	}
+	return nil, fmt.Errorf("no model for language %q: prose tags %s", lang, strings.Join(tagged, ", "))
+}
 
-// tagText splits text into sentences, tags each one, and returns the tokens
-// with offsets relative to text.
+// tagTextWith splits text into sentences, tags each one with the named tagger
+// (or the language's own), and returns the tokens with offsets relative to
+// text.
 //
 // Tagging is per sentence because the tagger conditions on the previous two
 // tags; letting that context run across a sentence boundary would condition
 // the first word of each sentence on the last word of the one before it.
-func tagText(text string) []tag.Token {
-	toks, err := tagTextWith("", text)
-	if err != nil {
-		panic("nlp: loading the part-of-speech model: " + err.Error())
-	}
-	return toks
-}
-
-// tagTextWith is tagText, read with the named tagger.
 //
-// An unknown model is returned as an error rather than panicked on: the name
-// comes from a rule, so it is the author's mistake to report, not a bug.
-func tagTextWith(model, text string) ([]tag.Token, error) {
-	t, err := TaggerFor(model)
+// The tokenizer is the language's: French "l'homme" is two tokens, and
+// Japanese has no spaces to split on. prose's tokenizers rather than the
+// Treebank one, which rewrites the text as it splits and so cannot carry
+// offsets. Callers such as the `sequence` check need to know where a token
+// actually is.
+func tagTextWith(model, lang, text string) ([]tag.Token, error) {
+	t, err := TaggerFor(model, lang)
 	if err != nil {
 		return nil, err
 	}
 
+	words := tokenize.ForLanguage(normalizeLang(lang))
+
 	var tokens []tag.Token
-	for _, sent := range punktSegmenter().Segment(text) {
-		found := wordTokenizer().Tokenize(sent.Text)
+	for _, sent := range segmenterFor(lang).Segment(text) {
+		found := words.Tokenize(sent.Text)
 		t.TagTokens(found)
 
 		// Tokenize reported offsets within the sentence; shift them so they
@@ -169,36 +289,19 @@ func tagTextWith(model, text string) ([]tag.Token, error) {
 
 // TextToTokens converts a string to a slice of tagged tokens.
 //
-// Tokens from the built-in tagger carry their byte offset within text, so
-// text[tok.Start:tok.Start+len(tok.Text)] == tok.Text. Tokens from a remote
-// NLP endpoint do not: that API returns text and tags only, so Start is zero
-// throughout and callers needing positions must locate the tokens themselves.
-func TextToTokens(text string, nlp *Info) []tag.Token {
-	// Determine if (and how) we need to do POS tagging.
-	if nlp == nil || nlp.Endpoint == "" {
-		// Fall back to our internal library (English-only).
-		return tagText(text)
-	}
-	result, err := pos(text, nlp.Lang, nlp.Endpoint)
-	if err != nil {
-		panic(err)
-	}
-	return result.Tokens
+// Tokens carry their byte offset within text, so
+// text[tok.Start:tok.Start+len(tok.Text)] == tok.Text. The error is a
+// language with no model.
+func TextToTokens(text string, nlp *Info) ([]tag.Token, error) {
+	return textToTokensWith("", text, nlp)
 }
 
 // textToTokensWith converts text to tagged tokens with the named tagger.
 func textToTokensWith(model, text string, info *Info) ([]tag.Token, error) {
-	if info == nil || info.Endpoint == "" {
-		return tagTextWith(model, text)
+	if info == nil {
+		return tagTextWith(model, "en", text)
 	}
-
-	// A remote endpoint does its own tagging, so there is no model to choose.
-	result, err := pos(text, info.Lang, info.Endpoint)
-	if err != nil {
-		return nil, err
-	}
-
-	return result.Tokens, nil
+	return tagTextWith(model, info.Lang, text)
 }
 
 // TokenCache remembers the tagging of each block within one document.

@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -487,6 +488,40 @@ func Test_processConfig_laterSourceWins(t *testing.T) {
 	}
 }
 
+// A vocabulary is found under the StylesPath wherever the two keys sit: in
+// one file with `Vocab` first, or with `Vocab` in an earlier source.
+func Test_processConfig_vocabBeforeStylesPath(t *testing.T) {
+	styles := t.TempDir()
+	dir := filepath.Join(styles, VocabDir, "Proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "accept.txt"), []byte("Quuxly\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := "StylesPath = " + filepath.ToSlash(styles) + "\n"
+
+	for name, sources := range map[string][]interface{}{
+		"one file":    {[]byte("Vocab = Proj\n" + path)},
+		"two sources": {[]byte("Vocab = Proj\n"), []byte(path)},
+	} {
+		uCfg, err := shadowLoad(system.Default, sources[0], sources[1:]...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conf, err := NewConfig(&CLIFlags{IgnoreGlobal: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = processConfig(uCfg, conf, false); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !StringInSlice("Quuxly", conf.AcceptedTokens) {
+			t.Errorf("%s: accepted = %v, want the vocabulary's term", name, conf.AcceptedTokens)
+		}
+	}
+}
+
 // A `[sphinx]` section is kept for the reStructuredText and MyST readers, and
 // a key it doesn't define is dropped with a warning rather than passed along.
 func Test_processConfig_sphinx(t *testing.T) {
@@ -573,6 +608,92 @@ func TestBasedOnStylesNone(t *testing.T) {
 		got, declared := conf.SBaseStyles["*.md"]
 		if !declared || strings.Join(got, ",") != strings.Join(c.local, ",") {
 			t.Errorf("%s: [*.md] = %v (declared %v), want %v", c.desc, got, declared, c.local)
+		}
+	}
+}
+
+// `Lang` is read at the top level, in `[*]`, and per section, each setting
+// the language of the files it covers.
+func Test_processConfig_lang(t *testing.T) {
+	body := `Lang = de
+
+[*]
+Lang = nl
+
+[docs/fr/*.md]
+Lang = fr
+`
+	uCfg, err := shadowLoad(system.Default, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := NewConfig(&CLIFlags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = processConfig(uCfg, conf, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// The `[*]` section is read after the top level, so it wins there.
+	want := map[string]string{"*": "nl", "docs/fr/*.md": "fr"}
+	for k, v := range want {
+		if got := conf.FormatToLang[k]; got != v {
+			t.Errorf("FormatToLang[%q] = %q, want %q", k, got, v)
+		}
+	}
+}
+
+func TestSplitPatterns(t *testing.T) {
+	cases := map[string][]string{
+		"vendor/**, build":           {"vendor/**", "build"},
+		"{vendor,.terraform}/**, a/": {"{vendor,.terraform}/**", "a/"},
+		" , x ,":                     {"x"},
+		"":                           nil,
+	}
+	for in, want := range cases {
+		if got := splitPatterns(in); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("splitPatterns(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestResolveIgnored(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.ToSlash(dir)
+	cases := []struct{ pat, dir, want string }{
+		{"vendor/**", dir, p + "/vendor/**"},
+		{"build", dir, p + "/**/build"},
+		{"build/", dir, p + "/**/build"},
+		{"docs/build/", dir, p + "/docs/build"},
+		{p + "/abs/**", dir, p + "/abs/**"},
+		{"vendor/**", "", "vendor/**"},
+		{"build", "", "**/build"},
+	}
+	for _, tc := range cases {
+		if got := resolveIgnored(tc.pat, tc.dir); got != tc.want {
+			t.Errorf("resolveIgnored(%q, %q) = %q, want %q", tc.pat, tc.dir, got, tc.want)
+		}
+	}
+}
+
+func TestIsIgnoredPath(t *testing.T) {
+	p := filepath.ToSlash(t.TempDir())
+	cfg := &Config{IgnoredPaths: []string{p + "/vendor/**", p + "/**/build", "drafts/**"}}
+	cases := map[string]bool{
+		p + "/vendor":            true,
+		p + "/vendor/lib/a.md":   true,
+		p + "/docs/vendor/a.md":  false,
+		p + "/docs/build":        true,
+		p + "/docs/build/x/a.md": true,
+		p + "/builds/a.md":       false,
+		"drafts/a.md":            true,
+		"docs/drafts/a.md":       false,
+		p + "/docs/page.md":      false,
+	}
+	for path, want := range cases {
+		if got := cfg.IsIgnoredPath(filepath.FromSlash(path)); got != want {
+			t.Errorf("IsIgnoredPath(%q) = %v, want %v", path, got, want)
 		}
 	}
 }

@@ -38,7 +38,7 @@ func NewRepetition(cfg *core.Config, generic baseCheck, path string) (Repetition
 		return rule, err
 	}
 
-	re, err := updateExceptions(rule.Exceptions, cfg.AcceptedTokens, rule.Vocab)
+	re, err := updateExceptions(cfg, rule.Exceptions, cfg.AcceptedTokens, rule.Vocab)
 	if err != nil {
 		return rule, patternError(err, path, rule.Exceptions...)
 	}
@@ -98,7 +98,7 @@ func (o Repetition) Run(blk nlp.Block, f *core.File, cfg *core.Config) ([]core.A
 				return alerts, err
 			}
 
-			if sents := nlp.SentenceTokenizer.Segment(converted); len(sents) == 1 {
+			if sents := nlp.Segment(f.NLP.Lang, converted); len(sents) == 1 {
 				// If we have more than one sentence, we're likely looking at
 				// a false positive:
 				//

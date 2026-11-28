@@ -2,6 +2,7 @@ package lint
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,14 +13,14 @@ import (
 	"github.com/vale-cli/vale/v3/internal/nlp"
 )
 
-// skipTags are tags that we don't want to lint.
-var skipTags = []string{"script", "style", "pre", "noscript", "iframe"}
+// defaultSkipTags are tags that we don't want to lint.
+var defaultSkipTags = []string{"script", "style", "pre", "noscript", "iframe"}
 
-// skipClasses are classes that we don't want to lint:
+// defaultSkipClasses are classes that we don't want to lint:
 //   - `problematic` is added by rst2html to processing errors which, in our
 //     case, could be things like file-insertion URLs.
 //   - `pre` is added by rst2html to code spans.
-var skipClasses = []string{"problematic", "pre", "code"}
+var defaultSkipClasses = []string{"problematic", "pre", "code"}
 var inlineTags = []string{
 	"b", "big", "i", "small", "abbr", "acronym", "cite", "dfn", "em", "kbd",
 	"strong", "a", "br", "img", "span", "sub", "sup", "code", "tt", "del", "q",
@@ -75,13 +76,13 @@ func (l *Linter) lintHTMLTokens(f *core.File, raw []byte, offset int) error { //
 
 	buf := bytes.NewBufferString("")
 
-	// The user has specified a custom list of tags/classes to ignore.
+	// The user's tags and classes to ignore, built per file: files are
+	// linted concurrently, and the defaults are shared.
+	skipTags := defaultSkipTags
 	if len(l.Manager.Config.SkippedScopes) > 0 {
 		skipTags = l.Manager.Config.SkippedScopes
 	}
-	if len(l.Manager.Config.IgnoredClasses) > 0 {
-		skipClasses = append(skipClasses, l.Manager.Config.IgnoredClasses...)
-	}
+	skipClasses := append(slices.Clip(defaultSkipClasses), l.Manager.Config.IgnoredClasses...)
 
 	skipped := []string{"tt", "code", "kbd", "samp"}
 	if len(l.Manager.Config.IgnoredScopes) > 0 {
@@ -117,6 +118,7 @@ func (l *Linter) lintHTMLTokens(f *core.File, raw []byte, offset int) error { //
 	promoted := map[string]int{}
 
 	walker := newWalker(f, raw, offset)
+	walker.ignore = skipClasses
 	for {
 		tokt, tok, txt := walker.walk()
 
@@ -215,6 +217,13 @@ func (l *Linter) lintHTMLTokens(f *core.File, raw []byte, offset int) error { //
 				open = append(open, inlineCapture{tag: txt, scope: scope, masked: skip, begin: buf.Len()})
 			}
 			walker.addTag(txt, class, getAttribute(tok, markAttr))
+			// A void element has no end tag, so it leaves the history at once.
+			// Left there, a hard line break, `<br>`, reads as an open inline
+			// element. A nested list after it then joins the list item above,
+			// and an enclosing `</em>` cannot pop its own tag (#1225).
+			if core.StringInSlice(txt, voidTags) {
+				walker.popTag(txt)
+			}
 		} else if tokt == html.EndTagToken && isInline {
 			walker.popTag(txt)
 			walker.activeTag = ""
@@ -370,7 +379,7 @@ func (l *Linter) lintHTMLTokens(f *core.File, raw []byte, offset int) error { //
 
 		// An attribute's text belongs to the element that holds it: inside
 		// an ignored class, an image's alt text is skipped with the block.
-		if !skipClass && !walker.inClass(skipClasses) {
+		if !skipClass && !walker.inIgnored() {
 			if err := l.lintTags(f, walker, tok); err != nil {
 				return err
 			}
@@ -426,7 +435,7 @@ func (l *Linter) lintScope(f *core.File, state *walker, txt string) error {
 				summarize(f, strings.Repeat(" ", shift)+txt, b, shift)
 			}
 			b.Inline = inlineRuns(state.inline, b.Text, shift)
-			state.gather(txt, b.Line, metric)
+			state.gather(txt, b.Line, b.Offset, metric)
 
 			// Prose, not just a block: a list item or a heading is made of
 			// sentences the same way a paragraph is, and only this path segments
@@ -468,7 +477,7 @@ func (l *Linter) lintScope(f *core.File, state *walker, txt string) error {
 	b := state.block(txt, withClasses("text", state)+f.MetaScope+f.RealExt, shift)
 	summarize(f, strings.Repeat(" ", shift)+txt, b, shift)
 	b.Inline = inlineRuns(state.inline, b.Text, shift)
-	state.gather(txt, b.Line, "paragraphs")
+	state.gather(txt, b.Line, b.Offset, "paragraphs")
 	if err := l.lintProse(f, b, state.lines, true); err != nil {
 		return err
 	}
@@ -509,19 +518,19 @@ func (l *Linter) lintInline(f *core.File, state *walker, blk nlp.Block, lines, s
 	// through the runs recorded as it was read, while a masked one -- inline
 	// code, written out of the block -- was never in the block to translate.
 	within, source := 0, 0
-	for _, cap := range state.inline {
+	for _, capture := range state.inline {
 		var at int
-		if cap.masked {
-			at, source = seek(blk.Context, cap.text, source)
+		if capture.masked {
+			at, source = seek(blk.Context, capture.text, source)
 		} else {
-			at, within = seek(blk.Text, cap.text, within)
+			at, within = seek(blk.Text, capture.text, within)
 			if at >= 0 {
 				at = state.sourceOffset(at + shift)
 			}
 		}
 
 		b := nlp.NewLinedBlock(
-			blk.Context, cap.text, cap.scope+f.MetaScope+f.RealExt, blk.Line)
+			blk.Context, capture.text, capture.scope+f.MetaScope+f.RealExt, blk.Line)
 		b.Offset = at
 
 		// Without an offset the match has to be located by searching, which is
@@ -539,15 +548,15 @@ func (l *Linter) lintInline(f *core.File, state *walker, blk nlp.Block, lines, s
 // element's text is not in the block to place.
 func inlineRuns(caps []inlineCapture, text string, shift int) []nlp.Inline {
 	var runs []nlp.Inline
-	for _, cap := range caps {
-		if cap.masked || cap.text == "" {
+	for _, capture := range caps {
+		if capture.masked || capture.text == "" {
 			continue
 		}
-		begin, end := cap.begin-shift, cap.end-shift
-		if begin < 0 || end > len(text) || text[begin:end] != cap.text {
+		begin, end := capture.begin-shift, capture.end-shift
+		if begin < 0 || end > len(text) || text[begin:end] != capture.text {
 			continue
 		}
-		runs = append(runs, nlp.Inline{Scope: cap.scope, Begin: begin, End: end})
+		runs = append(runs, nlp.Inline{Scope: capture.scope, Begin: begin, End: end})
 	}
 	return runs
 }

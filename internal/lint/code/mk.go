@@ -3,7 +3,6 @@ package code
 import (
 	"regexp"
 
-	"github.com/smacker/go-tree-sitter/bash"
 	"github.com/vale-cli/vale/v3/internal/core"
 )
 
@@ -16,7 +15,7 @@ import (
 func Makefile() *Language {
 	return &Language{
 		Delims:     regexp.MustCompile(`#`),
-		Parser:     bash.GetLanguage(),
+		Grammar:    "bash",
 		CodeSignal: codeSignal,
 		Queries: []core.Scope{
 			{Name: "", Expr: `(comment)+ @comment`, Type: ""},

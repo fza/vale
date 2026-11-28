@@ -1,13 +1,11 @@
 package code
 
 import (
-	"context"
 	"regexp"
 	"strings"
 
-	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/vale-cli/vale/v3/internal/core"
-	"github.com/vale-cli/vale/v3/internal/lint/code/svelte"
+	"github.com/vale-cli/vale/v3/internal/lint/code/tsw"
 )
 
 // Svelte reads a component's code with the TypeScript grammar: every script
@@ -37,7 +35,7 @@ func Svelte() *Language {
 func svelteMarkup() *Language {
 	return &Language{
 		Delims:       regexp.MustCompile(`<!--|-->`),
-		Parser:       svelte.GetLanguage(),
+		Grammar:      "svelte",
 		CodeSignal:   svelteTagCode,
 		CodeUnparsed: true,
 		Queries:      []core.Scope{{Name: "", Expr: "(comment) @comment", Type: ""}},
@@ -93,7 +91,7 @@ var svelteScriptTypes = map[string]bool{
 // closed: a closing one changes nothing the grammar reports.
 func svelteCode(source []byte) []byte {
 	blanked := blankAll(source)
-	walkSvelte(source, func(node *sitter.Node) bool {
+	walkSvelte(source, func(node *tsw.Node) bool {
 		switch node.Type() {
 		case "script_element":
 			if !svelteScriptTypes[scriptType(node, source)] {
@@ -117,7 +115,7 @@ func svelteCode(source []byte) []byte {
 // style blocks blanked, as svelteCode does for its JavaScript.
 func svelteStyles(source []byte) []byte {
 	blanked := blankAll(source)
-	walkSvelte(source, func(node *sitter.Node) bool {
+	walkSvelte(source, func(node *tsw.Node) bool {
 		if node.Type() != "style_element" {
 			return true
 		}
@@ -130,14 +128,14 @@ func svelteStyles(source []byte) []byte {
 }
 
 // keep copies the node's text into blanked.
-func keep(blanked, source []byte, node *sitter.Node) {
+func keep(blanked, source []byte, node *tsw.Node) {
 	start, end := node.StartByte(), node.EndByte()
 	copy(blanked[start:end], source[start:end])
 }
 
 // openParenthesis writes a `(` into the blank before the node. A line break
 // there is left alone, so every line stays where it is.
-func openParenthesis(blanked []byte, node *sitter.Node) {
+func openParenthesis(blanked []byte, node *tsw.Node) {
 	if start := int(node.StartByte()); start > 0 && blanked[start-1] == ' ' {
 		blanked[start-1] = '('
 	}
@@ -157,17 +155,19 @@ func blankAll(source []byte) []byte {
 
 // walkSvelte parses the component and visits its nodes depth first; visit
 // returns whether to descend into the node's children.
-func walkSvelte(source []byte, visit func(*sitter.Node) bool) {
-	parser := sitter.NewParser()
-	parser.SetLanguage(svelte.GetLanguage())
-
-	tree, err := parser.ParseCtx(context.Background(), nil, source)
+func walkSvelte(source []byte, visit func(*tsw.Node) bool) {
+	grammar, err := Grammar("svelte")
 	if err != nil {
 		return
 	}
+	tree, err := grammar.Parse(source)
+	if err != nil {
+		return
+	}
+	defer tree.Close()
 
-	var walk func(*sitter.Node)
-	walk = func(node *sitter.Node) {
+	var walk func(*tsw.Node)
+	walk = func(node *tsw.Node) {
 		if !visit(node) {
 			return
 		}
@@ -180,7 +180,7 @@ func walkSvelte(source []byte, visit func(*sitter.Node) bool) {
 
 // scriptType returns a script block's `type`, lowered and without quotes, or
 // "" when it names none.
-func scriptType(script *sitter.Node, source []byte) string {
+func scriptType(script *tsw.Node, source []byte) string {
 	start := childOfType(script, "start_tag")
 	if start == nil {
 		return ""
@@ -206,7 +206,7 @@ func scriptType(script *sitter.Node, source []byte) string {
 	return ""
 }
 
-func childOfType(node *sitter.Node, kind string) *sitter.Node {
+func childOfType(node *tsw.Node, kind string) *tsw.Node {
 	for i := range int(node.ChildCount()) {
 		if child := node.Child(i); child.Type() == kind {
 			return child

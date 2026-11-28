@@ -3,16 +3,15 @@ package code
 import (
 	"regexp"
 
-	sitter "github.com/smacker/go-tree-sitter"
-	"github.com/smacker/go-tree-sitter/javascript"
 	"github.com/vale-cli/vale/v3/internal/core"
+	"github.com/vale-cli/vale/v3/internal/lint/code/tsw"
 )
 
 func JavaScript() *Language {
 	return &Language{
-		Delims: regexp.MustCompile(`//|/\*\*?|\*/`),
-		Prefix: cStylePrefix,
-		Parser: javascript.GetLanguage(),
+		Delims:  regexp.MustCompile(`//|/\*\*?|\*/`),
+		Prefix:  cStylePrefix,
+		Grammar: "javascript",
 		// NOTE: a Cutset of " *" was tried here and cannot work: it makes the
 		// dedent read `*` as indentation, which eats a Markdown list, and the
 		// alert adjustment has no way to know a non-whitespace character was
@@ -52,7 +51,7 @@ var jsLiteralText = map[string]bool{
 // interface, a class member or an enum member, a subscript's key, and a
 // directive such as `'use strict'`, which is a string standing as a statement
 // of its own.
-func jsStructuralLiteral(node *sitter.Node) bool {
+func jsStructuralLiteral(node *tsw.Node) bool {
 	parent := node.Parent()
 	if parent == nil {
 		return false

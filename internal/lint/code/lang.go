@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/vale-cli/vale/v3/internal/core"
+	"github.com/vale-cli/vale/v3/internal/lint/code/tsw"
 )
 
 type padding func(string) int
@@ -17,7 +17,9 @@ type padding func(string) int
 // NOTE: What about haskell, less, perl, php, powershell, r, sass, swift?
 type Language struct {
 	Delims *regexp.Regexp
-	Parser *sitter.Language
+	// Grammar names the tree-sitter grammar the language is parsed with; see
+	// Grammar.
+	Grammar string
 	// Prefix matches a block comment's per-line decoration -- the ` *` that
 	// starts each line of a JSDoc or Javadoc block.
 	//
@@ -46,7 +48,7 @@ type Language struct {
 	// and a struct tag that way, and neither is ever read aloud. They are
 	// structural, so they are dropped here rather than left for a rule to
 	// exclude by pattern.
-	SkipLiteral func(node *sitter.Node) bool
+	SkipLiteral func(node *tsw.Node) bool
 
 	// LiteralText names the node types inside a string literal that hold the
 	// literal's own text. Every other child is code interpolated into it --
@@ -88,7 +90,7 @@ type Language struct {
 	// DocName is the name a documentation comment is expected to open with,
 	// read from the node it precedes; nil for a language with no such
 	// convention.
-	DocName func(*sitter.Node, []byte) string
+	DocName func(*tsw.Node, []byte) string
 
 	// OpensWithName reports a documentation convention in which a comment
 	// opens with the bare name of what it documents, the one position
@@ -98,33 +100,110 @@ type Language struct {
 	OpensWithName bool
 	// LiveCode reports whether a comment holds code the build reads, by the
 	// language's own convention: Go's cgo preamble, the C above `import "C"`.
-	LiveCode func(*sitter.Node, []byte) bool
+	LiveCode func(*tsw.Node, []byte) bool
 }
 
 // GetLanguageFromExt returns a Language based on the given file extension.
-//
-// The grammar is shared across calls: each call builds a fresh Language,
-// whose queries a View may replace, but the grammar underneath is the same
-// one, and a compiled query is cached against it (see compiledQuery). A
-// fresh grammar handle per call made that cache miss every time.
 func GetLanguageFromExt(ext string) (*Language, error) {
-	lang, key, err := newLanguage(ext)
-	if err != nil {
-		return nil, err
-	}
-	lang.Parser = sharedGrammar(key, lang.Parser)
-	return lang, nil
+	lang, _, err := newLanguage(ext)
+	return lang, err
 }
 
-// grammars holds the first grammar handle seen for each extension.
-var grammars sync.Map
-
-func sharedGrammar(ext string, fresh *sitter.Language) *sitter.Language {
-	if g, ok := grammars.Load(ext); ok {
-		return g.(*sitter.Language) //nolint:errcheck // only *sitter.Language is stored
+// Grammars lists every grammar the language reads a file with: its own and
+// those of the languages embedded in it, as a Svelte component is read with
+// the TypeScript, Svelte and CSS grammars.
+func (l *Language) Grammars() []string {
+	var names []string
+	if l.Grammar != "" {
+		names = append(names, l.Grammar)
 	}
-	g, _ := grammars.LoadOrStore(ext, fresh)
-	return g.(*sitter.Language) //nolint:errcheck // only *sitter.Language is stored
+	for _, embedded := range l.Embedded {
+		for _, name := range embedded.Grammars() {
+			if !core.StringInSlice(name, names) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// Names lists every grammar Vale reads, as grammars/build.sh names them.
+func Names() []string {
+	return []string{
+		"bash", "c", "cpp", "csharp", "css", "elixir", "elm", "go", "java",
+		"javascript", "julia", "kotlin", "lua", "php", "proto", "python",
+		"ruby", "rust", "svelte", "toml", "tsx", "typescript", "yaml",
+	}
+}
+
+// Extensions lists every file extension a grammar reads, as languageFor
+// knows them.
+func Extensions() []string {
+	return []string{
+		".go", ".rs", ".py", ".rb", ".ex", ".cpp", ".c", ".cs", ".js", ".jsx",
+		".hs", ".jl", ".java", ".kt", ".lua", ".php", ".ts", ".tsx", ".proto",
+		".qml", ".r", ".yml", ".yaml", ".toml", ".css",
+		".vue", ".svelte", ".sh", ".bash", ".zsh", ".ksh", ".mk", ".mak", ".make",
+	}
+}
+
+// FileNames maps each bare file name a grammar reads, a build file named
+// rather than suffixed, to the extension it is read as; see
+// core.FormatByFilename.
+func FileNames() map[string]string {
+	return map[string]string{"Makefile": ".mk", "makefile": ".mk", "GNUmakefile": ".mk"}
+}
+
+// A NotInstalledError is a grammar the configuration has no module for.
+type NotInstalledError struct {
+	Name string
+}
+
+func (e *NotInstalledError) Error() string {
+	return fmt.Sprintf("grammar %q is not installed; add 'Grammars = %s' to .vale.ini and run 'vale sync'", e.Name, e.Name)
+}
+
+// Loader finds the module for a grammar by name: the bytes of
+// `<name>.wasm`, as grammars/build.sh writes it. The linter sets it from the
+// configuration, which knows where grammars are installed.
+var Loader = func(name string) ([]byte, error) {
+	return nil, &NotInstalledError{Name: name}
+}
+
+// grammars holds each grammar's load: compiling a module is the costly
+// step, and every file of a language shares the result.
+var grammars sync.Map // name -> *grammarLoad
+
+// A grammarLoad compiles a grammar once, however many files ask for it at
+// the same time. A second compile of the same module in the shared runtime
+// can hand a caller a module whose entry points aren't ready yet, which
+// panics in the runtime.
+type grammarLoad struct {
+	once sync.Once
+	lang *tsw.Language
+	err  error
+}
+
+// Grammar returns the compiled grammar of the given name, loading it on
+// first use.
+func Grammar(name string) (*tsw.Language, error) {
+	if !tsw.Built {
+		return nil, tsw.ErrNotBuilt
+	}
+	v, _ := grammars.LoadOrStore(name, &grammarLoad{})
+	l := v.(*grammarLoad) //nolint:errcheck // only *grammarLoad is stored
+	l.once.Do(func() {
+		wasm, err := Loader(name)
+		if err == nil {
+			l.lang, err = tsw.Load(name, wasm)
+		}
+		l.err = err
+	})
+	if l.err != nil {
+		// Try again next time: a long run may see the grammar installed.
+		grammars.CompareAndDelete(name, l)
+	}
+	return l.lang, l.err
 }
 
 // newLanguage returns the language for ext and the extension it was found

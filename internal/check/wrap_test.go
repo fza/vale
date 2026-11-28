@@ -17,11 +17,23 @@ func TestWrapSpaces(t *testing.T) {
 		{`a ?b`, `a ?b`},
 		{`(?x) a b`, `(?x) a b`},
 		{`(?i)for example`, `(?i)for\s+example`},
+		{`this (page|topic)`, `this\s+(page|topic)`},
+		{`(?<!, | in )which`, `(?<!,\s+|\s+in\s+)which`},
+		{`(?<= )for instance`, `(?<=\s+)for\s+instance`},
+		{`( |  |    )`, `( |  |    )`},
+		{`a( |  )b c`, `a( |  )b\s+c`},
 	}
 	for _, c := range cases {
-		if got := wrapSpaces(c.in); got != c.want {
+		if got := wrapSpaces(c.in, nil); got != c.want {
 			t.Errorf("wrapSpaces(%q) = %q; want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestWrapSpacesRaw(t *testing.T) {
+	in := `^1\. [^\n]*\n item`
+	if got := wrapSpaces(in, []string{"raw"}); got != in {
+		t.Errorf("wrapSpaces(%q) = %q; want it unchanged", in, got)
 	}
 }
 

@@ -1,5 +1,5 @@
 env:
-  - CGO_ENABLED=1
+  - CGO_ENABLED=0
 
 before:
   hooks:
@@ -113,6 +113,27 @@ builds:
     ldflags:
       - -s -w
 
+  # The minimal browser build, for a host that lints Markdown, HTML, and
+  # text under a fixed configuration; see `make wasm-min`.
+  - id: vale-wasm-min
+    main: ./cmd/valew
+    binary: vale-min
+    goarch:
+      - wasm
+    goos:
+      - js
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    tags:
+      - vale_nocode
+      - vale_noconvert
+      - vale_noviews
+      - vale_noexpr
+    ldflags:
+      - -s -w
+
 archives:
   - id: native
     builds:
@@ -142,12 +163,25 @@ archives:
       - src: bin/wasm_exec.js
         dst: wasm_exec.js
 
+  - id: wasm-min
+    builds:
+      - vale-wasm-min
+    format: tar.gz
+    name_template: vale_{{ .Version }}_wasm_min
+    files:
+      - src: bin/wasm_exec.js
+        dst: wasm_exec.js
+
 # Create the GitHub release as a draft and upload assets to it *before* it's
 # published. A published release is immutable and rejects new assets ("422
 # Cannot upload assets to an immutable release"), so assets must be attached
 # while it's still a draft; publish it from the UI once GoReleaser finishes.
 release:
   draft: true
+  # The grammars, one package each, for `vale sync` to fetch; see
+  # grammars/pack.sh.
+  extra_files:
+    - glob: grammars/dist/pkg/*.zip
 
 chocolateys:
   - # Your app's package name.

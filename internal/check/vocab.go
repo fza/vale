@@ -183,6 +183,8 @@ func (sc *sentenceConverter) Convert(s string) string {
 
 		if entry := sc.matcher.match(token); entry != "" {
 			made = append(made, entry)
+		} else if isAcronym(token) {
+			made = append(made, token)
 		} else if i == 0 || sc.indicator(prev, i-1) {
 			made = append(made, toTitle(token))
 		} else {
@@ -208,6 +210,32 @@ func tokenize(re *rx.Regexp, s string) []string {
 	}
 
 	return out
+}
+
+// isAcronym reports whether token is written in capitals, like TAP or CLI,
+// so sentence case keeps it as written. A plural or possessive (APIs, API's)
+// and trailing punctuation don't count against it. It mirrors strcase's rule,
+// which the converter has to agree with.
+func isAcronym(token string) bool {
+	token = strings.TrimRightFunc(token, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	for _, suffix := range []string{"'s", "’s", "s"} {
+		if trimmed, ok := strings.CutSuffix(token, suffix); ok {
+			token = trimmed
+			break
+		}
+	}
+
+	letters := 0
+	for _, r := range token {
+		if unicode.IsLower(r) {
+			return false
+		} else if unicode.IsLetter(r) {
+			letters++
+		}
+	}
+	return letters >= 2
 }
 
 // toTitle upper-cases the first rune of s and lowers the rest.

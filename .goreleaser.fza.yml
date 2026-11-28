@@ -88,3 +88,8 @@ release:
     name: vale
   # A fork tag reads as a prerelease, and is the fork's full release.
   prerelease: "false"
+  # The grammars, one package each, for `vale sync` to fetch; see
+  # grammars/pack.sh. A fork build fetches them from this release, since they
+  # carry the node operations the fork adds to grammars/shim.c.
+  extra_files:
+    - glob: grammars/dist/pkg/*.zip

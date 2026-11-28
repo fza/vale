@@ -51,7 +51,7 @@ cases:
 
   - name: glob
     args: "--no-nested --glob=*.{py,cc} ."
-    requires: asciidoctor, dita, rst2html, xsltproc
+    requires: dita, xsltproc
     exit: 0
     want: |
       test.cc:1:4:vale.Annotations:'XXX' left in text
@@ -74,7 +74,7 @@ cases:
     exit: 0
     absent:
       - py
-    requires: asciidoctor, dita, rst2html, xsltproc
+    requires: dita, xsltproc
 
   - name: glob-negated-dir
     dir: ../glob
@@ -87,12 +87,12 @@ cases:
       content/c.md:1:7:Vale.Spelling:Did you really mean 'ipsum'?
 
   - name: glob-negated-multi
-    args: "--no-nested --glob=!**/*.{md,py,mdx,Rmd,qmd,myst} ."
+    args: "--no-nested --glob=!**/*.{md,py,mdx,mdoc,Rmd,qmd,myst} ."
     exit: 0
     absent:
       - md
       - py
-    requires: asciidoctor, dita, rst2html, xsltproc
+    requires: dita, xsltproc
 
   - name: glob-invalid
     about: "a pattern gobwas/glob rejects used to panic mid-walk"
@@ -100,12 +100,12 @@ cases:
     args: "--glob=[a-]* ."
     exit: 2
     want: |
-      [--glob]:E100:expected close range character
+      [--glob]:E100:glob: syntax error at 5: expected close range character
 
   - name: no-config-found
     dir: ../../../..
     args: .
-    requires: asciidoctor, dita, rst2html, xsltproc
+    requires: dita, xsltproc
     exit: 2
     contains: |
       [.vale.ini not found]:E100:no config file found

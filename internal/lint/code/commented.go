@@ -1,13 +1,12 @@
 package code
 
 import (
-	"context"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	sitter "github.com/smacker/go-tree-sitter"
+	"github.com/vale-cli/vale/v3/internal/lint/code/tsw"
 )
 
 // A comment line is commented-out code when the language's own grammar reads
@@ -224,7 +223,7 @@ func closeRun(run *CommentedRun, pending []int, lines []string, blank func(int))
 
 // cgoPreamble reports whether a Go comment is the cgo preamble: the C code
 // right above `import "C"`.
-func cgoPreamble(n *sitter.Node, src []byte) bool {
+func cgoPreamble(n *tsw.Node, src []byte) bool {
 	next := n.NextSibling()
 	if next == nil || next.Type() != "import_declaration" || next.StartPoint().Row != n.EndPoint().Row+1 {
 		return false
@@ -302,12 +301,15 @@ func (lang *Language) readsAsProse(line string) bool {
 // parsesAsCode reports whether prefix+line+suffix parses without an error
 // and the line itself holds more than one token.
 func (lang *Language) parsesAsCode(prefix, line, suffix string) bool {
-	parser := sitter.NewParser()
-	parser.SetLanguage(lang.Parser)
-	tree, err := parser.ParseCtx(context.Background(), nil, []byte(prefix+line+suffix))
+	grammar, err := Grammar(lang.Grammar)
 	if err != nil {
 		return false
 	}
+	tree, err := grammar.Parse([]byte(prefix + line + suffix))
+	if err != nil {
+		return false
+	}
+	defer tree.Close()
 	root := tree.RootNode()
 	if root.HasError() {
 		return false
@@ -318,7 +320,7 @@ func (lang *Language) parsesAsCode(prefix, line, suffix string) bool {
 
 // countTokens counts the leaves of the tree that lie between start and end:
 // the tokens of the line, not of the frame around it.
-func countTokens(node *sitter.Node, start, end uint32) int {
+func countTokens(node *tsw.Node, start, end uint32) int {
 	if node.EndByte() <= start || node.StartByte() >= end {
 		return 0
 	}

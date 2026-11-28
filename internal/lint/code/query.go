@@ -5,13 +5,12 @@ import (
 	"regexp"
 	"strings"
 
-	sitter "github.com/smacker/go-tree-sitter"
-
 	"github.com/vale-cli/vale/v3/internal/core"
+	"github.com/vale-cli/vale/v3/internal/lint/code/tsw"
 )
 
 type QueryEngine struct {
-	tree   *sitter.Tree
+	tree   *tsw.Tree
 	lang   *Language
 	cutset string
 
@@ -26,7 +25,7 @@ type QueryEngine struct {
 // Markdown, so its body is never linted -- see #1130.
 const defaultCutset = " \t"
 
-func NewQueryEngine(tree *sitter.Tree, lang *Language) *QueryEngine {
+func NewQueryEngine(tree *tsw.Tree, lang *Language) *QueryEngine {
 	cutset := lang.Cutset
 	if cutset == "" {
 		cutset = defaultCutset
@@ -43,25 +42,16 @@ func NewQueryEngine(tree *sitter.Tree, lang *Language) *QueryEngine {
 	}
 }
 
-func (qe *QueryEngine) run(meta, format string, q *sitter.Query, source []byte) []Comment {
+func (qe *QueryEngine) run(meta, format string, q *tsw.Query, source []byte) []Comment {
 	var comments []Comment
 
 	if meta != "" {
 		meta = "." + meta
 	}
 
-	qc := sitter.NewQueryCursor()
-	qc.Exec(q, qe.tree.RootNode())
-
-	for {
-		m, ok := qc.NextMatch()
-		if !ok {
-			break
-		}
-
-		m = qc.FilterPredicates(m, source)
+	for _, m := range qe.tree.Matches(q, source) {
 		for _, c := range m.Captures {
-			name := q.CaptureNameForId(c.Index)
+			name := q.CaptureNameForID(c.Index)
 
 			// A capture named with a leading underscore exists for a
 			// predicate to test, not to be linted -- the convention
@@ -358,7 +348,7 @@ func trimQuotes(s string) string {
 // a quote would lose both if trimQuotes were asked. A quoted string opens on
 // the quote token itself; a node with no children, Go's raw string among
 // them, is left for trimQuotes to judge by its text.
-func quoted(node *sitter.Node) bool {
+func quoted(node *tsw.Node) bool {
 	if node.ChildCount() == 0 {
 		return true
 	}
@@ -375,7 +365,7 @@ func quoted(node *sitter.Node) bool {
 // for a code span in a comment: a `*` is no space, so no rule pattern crosses
 // it, and no word character, so no rule reads it as a word. The text keeps
 // every line and every column, counted in characters as an alert counts them.
-func maskInterpolation(node *sitter.Node, source []byte, text map[string]bool) string {
+func maskInterpolation(node *tsw.Node, source []byte, text map[string]bool) string {
 	start := node.StartByte()
 	out := []byte(node.Content(source))
 
@@ -402,7 +392,7 @@ func maskInterpolation(node *sitter.Node, source []byte, text map[string]bool) s
 	return b.String()
 }
 
-func isQuote(node *sitter.Node) bool {
+func isQuote(node *tsw.Node) bool {
 	if node.IsNamed() {
 		return false
 	}

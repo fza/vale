@@ -66,6 +66,10 @@ type testCase struct {
 	// Sync runs `vale sync` before the case.
 	Sync bool `yaml:"sync"`
 
+	// Env is set for the case's commands, the sync included. A relative path
+	// in a value is read from the working directory.
+	Env map[string]string `yaml:"env"`
+
 	// Exit is the expected exit status.
 	Exit int `yaml:"exit"`
 
@@ -244,10 +248,8 @@ func (x *tools) UnmarshalYAML(node *yaml.Node) error {
 // when none of the alternatives resolve.
 func (x tools) missing() []string {
 	alternatives := map[string][]string{
-		"rst2html":    {"rst2html", "rst2html.py", "rst2html-3", "rst2html-3.py"},
-		"dita":        {"dita", "dita.bat"},
-		"xsltproc":    {"xsltproc", "xsltproc.exe"},
-		"asciidoctor": {"asciidoctor", "asciidoctor.bat"},
+		"dita":     {"dita", "dita.bat"},
+		"xsltproc": {"xsltproc", "xsltproc.exe"},
 	}
 
 	var absent []string

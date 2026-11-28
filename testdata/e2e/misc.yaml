@@ -64,7 +64,6 @@ cases:
   - name: attributes
     dir: misc/ids
     args: .
-    requires: asciidoctor
     exit: 0
     want: |
       test.adoc:7:1:Markup.ID:Use 'leader' rather than 'Master'.
@@ -76,7 +75,6 @@ cases:
   - name: unicode
     dir: misc/unicode
     args: .
-    requires: rst2html
     exit: 0
     want: |
       test.py:2:27:vale.Hedging:Consider removing 'probably'
@@ -90,7 +88,6 @@ cases:
   - name: duplicate-matches
     dir: misc/duplicates
     args: .
-    requires: asciidoctor
     exit: 1
     want: |
       test.adoc:1:3:Vale.Spelling:Use 'HAV' instead of 'hav'.
@@ -298,7 +295,6 @@ cases:
   - name: spelling
     dir: spelling
     args: .
-    requires: asciidoctor, rst2html
     exit: 0
     want: |
       test.dic.md:1:3:Spelling.Test:'Test' is a typo!
@@ -312,7 +308,6 @@ cases:
   - name: spelling-v3
     dir: spellingv3
     args: .
-    requires: asciidoctor, rst2html
     exit: 1
     want: |
       test.html:5:21:Vale.Spelling:Did you really mean 'docbook'?
@@ -320,7 +315,6 @@ cases:
   - name: i18n
     dir: i18n
     args: .
-    requires: asciidoctor
     exit: 0
     want: |
       ru.adoc:6:12:RU.RUSwap:Возможно, следует написать 'добавить' вместо 'добавлении'?
@@ -587,3 +581,13 @@ cases:
     want: |
       doc.md:3:1:T.Presence:A paragraph here has no slang (found 0).
       doc.md:5:1:T.Presence:A paragraph here has no slang (found 0).
+
+  - name: ignored-paths-from-subdirectory
+    about: "#1074 -- IgnoredPaths resolve against the config, not the working
+      directory, so `vendor/**` still means the project's `vendor/` when
+      Vale runs from `docs/`"
+    dir: ignored-paths/docs
+    args: .
+    exit: 1
+    want: |
+      vendor/b.md:1:3:Vale.Spelling:Did you really mean 'typpo'?

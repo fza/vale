@@ -34,8 +34,8 @@ func TestShellIsParsedAsCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a shell script should reach a parser: %v", err)
 	}
-	if lang.Parser == nil {
-		t.Error("the shell language should carry a grammar")
+	if lang.Grammar != "bash" {
+		t.Errorf("the shell language should be read with the bash grammar, got %q", lang.Grammar)
 	}
 }
 

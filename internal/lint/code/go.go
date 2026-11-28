@@ -3,9 +3,8 @@ package code
 import (
 	"regexp"
 
-	sitter "github.com/smacker/go-tree-sitter"
-	"github.com/smacker/go-tree-sitter/golang"
 	"github.com/vale-cli/vale/v3/internal/core"
+	"github.com/vale-cli/vale/v3/internal/lint/code/tsw"
 )
 
 // Go extracts comments, and the string literals a program prints to a person:
@@ -19,7 +18,7 @@ import (
 func Go() *Language {
 	return &Language{
 		Delims:     regexp.MustCompile(`//|/\*|\*/`),
-		Parser:     golang.GetLanguage(),
+		Grammar:    "go",
 		CodeFrames: [][2]string{{"package p\n", ""}, {"package p\nfunc _() {\n", "\n}"}},
 		Queries: []core.Scope{
 			{Name: "", Expr: "(comment) @comment", Type: ""},
@@ -49,7 +48,7 @@ func Go() *Language {
 // tag that names a field to an encoder. Both are identifiers in quotes, and a
 // rule asking for prose has no way to tell them from the help text beside
 // them, so they never reach one.
-func goStructuralLiteral(node *sitter.Node) bool {
+func goStructuralLiteral(node *tsw.Node) bool {
 	parent := node.Parent()
 	if parent == nil {
 		return false

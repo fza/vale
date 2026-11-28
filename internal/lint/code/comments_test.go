@@ -1,6 +1,9 @@
+//go:build !vale_nocode
+
 package code
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -71,7 +74,7 @@ func TestComments(t *testing.T) {
 		markup := toJSON(comments)
 		if markup != string(b2) {
 			bin := filepath.Join(binDir, name+".json")
-			_ = os.WriteFile(bin, []byte(markup), 0600)
+			_ = os.WriteFile(bin, []byte(markup), 0600) //nolint:gosec // a test file
 			t.Errorf("%s", markup)
 		}
 	}
@@ -187,4 +190,9 @@ func TestDelimitersInsideProse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func toJSON(comments []Comment) string {
+	j, _ := json.MarshalIndent(comments, "", "    ")
+	return string(j)
 }

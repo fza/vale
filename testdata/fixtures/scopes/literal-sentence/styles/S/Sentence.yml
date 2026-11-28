@@ -1,0 +1,7 @@
+extends: existence
+message: "'%s' in a sentence"
+level: error
+nonword: true
+scope: sentence
+raw:
+  - 'ZQX'

@@ -39,22 +39,23 @@ If you're looking to improve Vale's documentation, it lives in a separate reposi
 
 Prerequisites:
 
-* [Go](https://go.dev/dl/) matching the version in [`go.mod`](../go.mod). Building requires `CGO_ENABLED=1` for the tree-sitter parsers.
+* [Go](https://go.dev/dl/) matching the version in [`go.mod`](../go.mod). Vale is pure Go: no C toolchain.
+* [Zig](https://ziglang.org/download/) 0.16, which compiles the tree-sitter grammars to WebAssembly (`make grammars`).
 
 The end-to-end suite shells out to external converters, so these also need to be on your `$PATH`:
 
-* [Asciidoctor](https://asciidoctor.org/)
-* [rst2html](https://docutils.sourceforge.io/docs/user/tools.html#rst2html-py), installed with [docutils](https://pypi.org/project/docutils/) or [Sphinx](https://www.sphinx-doc.org/)
 * [xsltproc](http://xmlsoft.org/xslt/xsltproc.html)
 * [dita](https://www.dita-ot.org/download) (v3.6+)
-* [typst2vast](https://github.com/jdkato/typst2vast) (`cargo install --locked typst2vast`)
 
 Then build and test:
 
 ```bash
+make grammars                 # compiles grammars/dist/*.wasm, once
 make build os=linux exe=vale  # writes ./bin/vale
 make test                     # go test ./...
 ```
+
+The code-linting tests read the grammars from `grammars/dist`, so build them before the first `make test` and after `grammars/shim.c` or the bindings change.
 
 `make build` takes `os`, `arch`, and `exe`; omitting `os` and `arch` builds for the host platform. On Windows, use `exe=vale.exe`.
 
@@ -141,7 +142,7 @@ The suite runs on Linux, macOS, and Windows. You don't need the whole documentat
 ....s.s..........ss....s...s.........s.....s.......s........
 
 149 cases in 17 suites — 104 passed, 45 skipped (4.7s)
-not installed: asciidoctor, dita, rst2html, typst2vast — see .github/CONTRIBUTING.md
+not installed: dita, typst2vast — see .github/CONTRIBUTING.md
 ```
 
 CI sets `VALE_E2E_STRICT=1`, which turns those skips into failures, so a converter that didn't install can't quietly pass for coverage.

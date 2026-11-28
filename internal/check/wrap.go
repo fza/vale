@@ -2,6 +2,7 @@ package check
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -12,16 +13,24 @@ var lineWrap = regexp.MustCompile(`[ \t]*\n\s*`)
 // a line wrap too, so a phrase in a rule is found however the paragraph was
 // wrapped. A space inside a character class, after a backslash, or ahead of
 // a quantifier keeps its meaning, as does every space in a free-spacing
-// pattern.
-func wrapSpaces(pattern string) string {
+// pattern and one that is a whole branch of an alternation. A raw-scoped
+// rule is left alone: there a line break is markup, not a wrap.
+func wrapSpaces(pattern string, scope []string) string {
+	if slices.Contains(scope, "raw") {
+		return pattern
+	}
 	if !strings.ContainsAny(pattern, " \t") || strings.Contains(pattern, "(?x") {
 		return pattern
 	}
 
 	var b strings.Builder
 	inClass := false
+	// opens: the last byte written began a group or a branch.
+	opens := false
 	for i := 0; i < len(pattern); i++ {
 		c := pattern[i]
+		opened := opens
+		opens = false
 		switch {
 		case c == '\\' && i+1 < len(pattern):
 			b.WriteByte(c)
@@ -40,13 +49,15 @@ func wrapSpaces(pattern string) string {
 			for j < len(pattern) && (pattern[j] == ' ' || pattern[j] == '\t') {
 				j++
 			}
-			if j < len(pattern) && strings.IndexByte("*+?{", pattern[j]) >= 0 {
+			branch := opened && j < len(pattern) && (pattern[j] == '|' || pattern[j] == ')')
+			if branch || (j < len(pattern) && strings.IndexByte("*+?{", pattern[j]) >= 0) {
 				b.WriteString(pattern[i:j])
 			} else {
 				b.WriteString(`\s+`)
 			}
 			i = j - 1
 		default:
+			opens = c == '(' || c == '|'
 			b.WriteByte(c)
 		}
 	}

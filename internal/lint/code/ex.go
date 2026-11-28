@@ -3,7 +3,6 @@ package code
 import (
 	"regexp"
 
-	"github.com/smacker/go-tree-sitter/elixir"
 	"github.com/vale-cli/vale/v3/internal/core"
 )
 
@@ -29,7 +28,7 @@ import (
 func Elixir() *Language {
 	return &Language{
 		Delims:     regexp.MustCompile(`#`),
-		Parser:     elixir.GetLanguage(),
+		Grammar:    "elixir",
 		CodeSignal: codeSignal,
 		Queries: []core.Scope{
 			{Name: "", Expr: `(comment) @comment`, Type: ""},

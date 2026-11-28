@@ -303,3 +303,90 @@ func TestWrappedRuns(t *testing.T) {
 		t.Errorf("absent text was placed: %v", runs)
 	}
 }
+
+// A run that wraps inside a list item is mapped where it is, not to a later
+// copy outside the item, and the cursor stops there. See #1227.
+func TestMapRunWrapped(t *testing.T) {
+	ctx := "- Hello there. This is some text,\n  and this is some more.\n\nMore text, unrelated,\nand yet more.\n"
+	raw := ",\nand"
+
+	w := &walker{context: []byte(ctx)}
+	w.mapRun(5, raw)
+
+	want := []nlp.Run{{At: 5, Src: 32, N: 1}, {At: 7, Src: 36, N: 3}}
+	if !reflect.DeepEqual(w.spans, want) {
+		t.Fatalf("spans = %v, want %v", w.spans, want)
+	}
+	if w.srcCursor != 39 {
+		t.Errorf("srcCursor = %d, want 39", w.srcCursor)
+	}
+
+	w.mapRun(0, "More text")
+	if w.spans[len(w.spans)-1].Src != 60 {
+		t.Errorf("the run after the list item was placed at %d, want 60", w.spans[len(w.spans)-1].Src)
+	}
+}
+
+// A run the converter rewrote is mapped by its words, so a match in it is
+// placed where the word is rather than wherever the text first appears.
+func TestMapWords(t *testing.T) {
+	cases := []struct {
+		desc string
+		ctx  string
+		raw  string
+		want []nlp.Run
+	}{
+		{
+			desc: "a role reduced to its title",
+			ctx:  "Wrap in :ref:`rsp-only <c>` block.",
+			raw:  "Wrap in rsp-only block.",
+			want: []nlp.Run{{At: 0, Src: 0, N: 4}, {At: 5, Src: 5, N: 2}, {At: 8, Src: 14, N: 8}, {At: 17, Src: 28, N: 6}},
+		},
+		{
+			desc: "an escape leaves the letters around it mapped",
+			ctx:  "Files (\\*.in.rst) with rsp",
+			raw:  "Files (*.in.rst) with rsp",
+			want: []nlp.Run{
+				{At: 0, Src: 0, N: 5}, {At: 6, Src: 6, N: 1}, {At: 7, Src: 8, N: 1},
+				{At: 8, Src: 9, N: 1}, {At: 9, Src: 10, N: 2}, {At: 11, Src: 12, N: 1},
+				{At: 12, Src: 13, N: 3}, {At: 15, Src: 16, N: 1}, {At: 17, Src: 18, N: 4},
+				{At: 22, Src: 23, N: 3},
+			},
+		},
+		{
+			desc: "rewritten punctuation leaves its word mapped",
+			ctx:  "a ``quoted'' word---here",
+			raw:  "a “quoted” word—here",
+			want: []nlp.Run{
+				{At: 0, Src: 0, N: 1}, {At: 2, Src: 2, N: 1}, {At: 3, Src: 3, N: 1},
+				{At: 4, Src: 3, N: 1}, {At: 5, Src: 4, N: 6}, {At: 11, Src: 10, N: 1},
+				{At: 12, Src: 11, N: 1}, {At: 13, Src: 11, N: 1}, {At: 15, Src: 13, N: 4},
+				{At: 19, Src: 17, N: 3}, {At: 22, Src: 20, N: 4},
+			},
+		},
+		{
+			desc: "an accented letter spans its command",
+			ctx:  "Montr\\'eal and na\\\"{\\i}ve",
+			raw:  "Montréal and naïve",
+			want: []nlp.Run{
+				{At: 0, Src: 0, N: 5}, {At: 5, Src: 5, N: 1}, {At: 6, Src: 7, N: 1},
+				{At: 7, Src: 8, N: 2}, {At: 10, Src: 11, N: 3}, {At: 14, Src: 15, N: 2},
+				{At: 16, Src: 17, N: 1}, {At: 17, Src: 22, N: 1}, {At: 18, Src: 23, N: 2},
+			},
+		},
+		{
+			desc: "an escaped character is found past its backslash",
+			ctx:  "R\\&D,",
+			raw:  "R&D,",
+			want: []nlp.Run{{At: 0, Src: 0, N: 1}, {At: 1, Src: 2, N: 1}, {At: 2, Src: 3, N: 1}, {At: 3, Src: 4, N: 1}},
+		},
+	}
+
+	for _, tc := range cases {
+		w := &walker{}
+		w.mapWords(0, tc.raw, tc.ctx)
+		if !reflect.DeepEqual(w.spans, tc.want) {
+			t.Errorf("%s:\n got: %v\nwant: %v", tc.desc, w.spans, tc.want)
+		}
+	}
+}

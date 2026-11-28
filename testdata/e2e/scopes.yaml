@@ -104,7 +104,6 @@ cases:
 
   - name: blockquote
     args: .
-    requires: asciidoctor, rst2html
     exit: 1
     want: |
       test.adoc:5:12:rules.Quote:Don't use 'here' in a blockquote.
@@ -113,7 +112,6 @@ cases:
 
   - name: class
     args: .
-    requires: asciidoctor
     exit: 0
     want: |
       test.adoc:3:4:rules.Class:class scope matched 'widget'
@@ -122,7 +120,6 @@ cases:
     about: "#1002"
     dir: inline
     args: .
-    requires: asciidoctor
     exit: 0
     want: |
       test.adoc:1:27:rules.LinkText:link: 'here'
@@ -161,7 +158,6 @@ cases:
 
   - name: skip
     args: .
-    requires: rst2html
     exit: 0
     want: |
       test.md:3:1:vale.Annotations:'TODO' left in text
@@ -245,14 +241,14 @@ cases:
   - name: inline-spacing
     about: "#1111, #1119. The adoc headings are #502: a token that markup
       extraction introduced fails the strict threshold, and the alert is placed
-      on the heading rather than dropped for having nowhere to go."
+      on the heading."
     dir: inline-space
     args: .
-    requires: asciidoctor
     exit: 1
     want: |
       test.adoc:3:6:rules.InlineTitle:'Mixing ****************s' should use title-style capitalization.
       test.adoc:5:6:rules.InlineTitle:'One Tree of ********s' should use title-style capitalization.
+      test.adoc:7:6:rules.InlineTitle:'Using ***s Here' should use title-style capitalization.
       test.md:7:6:rules.InlineSpace:Use a non-breaking space before 'd\x{00A0}:'.
 
   - name: inline-boundary
@@ -287,7 +283,6 @@ cases:
 
   - name: attr
     args: .
-    requires: asciidoctor, rst2html
     exit: 0
     want: |
       test.adoc:3:16:rules.Alt:alt text should be less than 125 characters.
@@ -297,7 +292,6 @@ cases:
   - name: inline
     dir: link
     args: .
-    requires: asciidoctor, rst2html
     exit: 1
     want: |
       test.adoc:1:34:rules.Link:Don't use '[here]' as the content of a link.
@@ -312,7 +306,7 @@ cases:
 
   - name: heading
     args: .
-    requires: asciidoctor, dita, rst2html, xsltproc
+    requires: dita, xsltproc
     exit: 1
     want: |
       test.adoc:1:20:rules.Heading:'XXX' left in text
@@ -344,7 +338,6 @@ cases:
     about: "#1101"
     dir: headings-attrs
     args: .
-    requires: asciidoctor
     exit: 1
     want: |
       test.adoc:1:3:Test.Headings:'document title' should use title-style capitalization.
@@ -354,7 +347,6 @@ cases:
     about: "#1109"
     dir: adoc-heading-xref
     args: .
-    requires: asciidoctor
     exit: 1
     want: |
       test.adoc:4:4:Test.Headings:'first heading lowercase' should use title-style capitalization.
@@ -399,9 +391,50 @@ cases:
       test.md:1:22:T.Text:text: after
       test.md:3:27:T.Text:text: after
 
+  - name: list-item-with-hard-break
+    about: "#1225 -- a hard line break, `<br>`, has no end tag. It stayed in the
+      tag history and joined the nested list to the item above, also inside
+      emphasis"
+    files:
+      .vale.ini: |
+        StylesPath = styles
+        MinAlertLevel = suggestion
+
+        [*.md]
+        BasedOnStyles = T
+      styles/T/Item.yml: |
+        extends: metric
+        message: "item: %s words"
+        level: error
+        scope: list
+        formula: words
+        condition: "> 3"
+      break.md: |
+        - Lead line.\
+          Second line.
+          - One two three four five six seven.
+          - One two three four five six seven.
+          - One two three four five six seven.
+      emphasis.md: |
+        - *Lead line.\
+          second* line.
+          - One two three four five six seven.
+          - One two three four five six seven.
+          - One two three four five six seven.
+    args: break.md emphasis.md
+    exit: 1
+    want: |
+      break.md:2:1:T.Item:item: 4.00 words
+      break.md:3:1:T.Item:item: 7.00 words
+      break.md:4:1:T.Item:item: 7.00 words
+      break.md:5:1:T.Item:item: 7.00 words
+      emphasis.md:2:1:T.Item:item: 4.00 words
+      emphasis.md:3:1:T.Item:item: 7.00 words
+      emphasis.md:4:1:T.Item:item: 7.00 words
+      emphasis.md:5:1:T.Item:item: 7.00 words
+
   - name: table
     args: .
-    requires: asciidoctor, rst2html
     exit: 1
     want: |
       test.adoc:9:2:rules.Table:'TODO' left in text
@@ -414,7 +447,6 @@ cases:
 
   - name: list
     args: .
-    requires: asciidoctor, rst2html
     exit: 1
     want: |
       test.adoc:7:11:rules.List:'TODO' left in text
@@ -552,6 +584,18 @@ cases:
     exit: 1
     want: |
       test.go:5:20:T.Prose:'ZQX' in prose
+
+  - name: literal-sentence
+    about: "a comment is read in sentences, so a `sentence` rule reaches it; a
+      literal is read only by a rule naming `literal`, so the same rule never
+      reaches the strings a program prints"
+    args: test.go
+    exit: 1
+    want: |
+      test.go:5:20:S.Sentence:'ZQX' in a sentence
+      test.go:10:19:L.Block:'ZQX' in a raw literal
+      test.go:12:10:L.Block:'ZQX' in a raw literal
+      test.go:16:36:L.Line:'ZQX' in a one-line literal
 
   - name: literal-php
     dir: literal
@@ -990,3 +1034,59 @@ cases:
       test.md:7:5:L.Either:'Draft' in a section heading.
       test.md:11:4:L.Either:'Draft' in a section heading.
       test.md:13:1:L.Empty:'Nothing' right after a heading.
+
+  - name: doc-placement
+    about: "a `doc(...)` match is placed in the element it was read from, not
+      at an earlier copy of the same text: a heading whose words a logo's alt
+      text repeats, and a section whose second paragraph repeats a word the
+      introduction used first."
+    files:
+      .vale.ini: |
+        StylesPath = styles
+        MinAlertLevel = suggestion
+
+        [*.md]
+        BasedOnStyles = P
+      styles/P/Title.yml: |
+        extends: existence
+        message: "'%s' heads the page."
+        level: warning
+        scope: 'doc(body > section:first-of-type > h2:first-child)'
+        nonword: true
+        raw:
+          - '^[^\n]+'
+      styles/P/Usage.yml: |
+        extends: existence
+        message: "'%s' in Usage."
+        level: warning
+        scope: 'doc(section:has(> h2:contains("Usage")))'
+        tokens:
+          - widget
+      styles/P/Cite.yml: |
+        extends: existence
+        message: "'%s' in Usage."
+        level: warning
+        scope: 'doc(section:has(> h2:contains("Usage")))'
+        nonword: true
+        raw:
+          - '\[\d+\]'
+      test.md: |
+        <img alt="tiny-http logo" src="logo.png">
+
+        ## tiny-http
+
+        A widget server [1].
+
+        ## Usage
+
+        Start the server.
+
+
+
+        Then open the widget [1].
+    args: test.md
+    exit: 0
+    want: |
+      test.md:3:4:P.Title:'tiny-http' heads the page.
+      test.md:13:15:P.Usage:'widget' in Usage.
+      test.md:13:22:P.Cite:'[1]' in Usage.

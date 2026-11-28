@@ -1,6 +1,7 @@
 package check
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -169,6 +170,87 @@ func TestHoistKeepsReplacements(t *testing.T) {
 	}
 	if len(alerts) != 0 {
 		t.Fatalf("matched without the auxiliary: %+v", alerts)
+	}
+}
+
+func TestStripEdgeLookarounds(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`(?<=[a-z] )pod(s?)`, `pod(s?)`},
+		{`pod(s?)(?=\s)`, `pod(s?)`},
+		{`(?<!x)(?<=a )pod(?!s)`, `pod`},
+		{`pod(s?)`, `pod(s?)`},
+		{`a(?=b)c`, `a(?=b)c`},
+		{`pod\(s\)`, `pod\(s\)`},
+		{`(?<=a )`, `(?<=a )`},
+		{`(?<![\w.)\]])\.(\d+)`, `\.(\d+)`},
+		{`(?<=[)])a`, `a`},
+		{`(?<=[]a])b`, `b`},
+		{`a(?=[(])`, `a`},
+		{`a[)]`, `a[)]`},
+	}
+	for _, tt := range tests {
+		if got := stripEdgeLookarounds(tt.in); got != tt.want {
+			t.Errorf("%q: got %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// A key with a lookbehind and a capture group fills in its `$1` from the match
+// alone, so the lookbehind must not be asked of the match.
+func TestLookbehindWithCapture(t *testing.T) {
+	rule, err := makeSubstitution(map[string]interface{}{
+		"extends":    "substitution",
+		"name":       "K.Kinds",
+		"level":      "warning",
+		"message":    "Use '%s' instead of '%s'.",
+		"scope":      "text",
+		"ignorecase": false,
+		"swap": map[string]string{
+			`(?<=[a-z,] )Horizontal pod autoscaler(s?)`: "HorizontalPodAutoscaler$1",
+			`Config Map(s?)`: "ConfigMap$1",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for text, want := range map[string]string{
+		"Create the Horizontal pod autoscalers now.": "Use 'HorizontalPodAutoscalers' instead of 'Horizontal pod autoscalers'.",
+		"Add a Horizontal pod autoscaler now.":       "Use 'HorizontalPodAutoscaler' instead of 'Horizontal pod autoscaler'.",
+		"Add a Config Map now.":                      "Use 'ConfigMap' instead of 'Config Map'.",
+	} {
+		alerts, rerr := rule.Run(nlp.NewBlock(text, text, "text"), &core.File{}, &core.Config{})
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if len(alerts) != 1 || alerts[0].Message != want {
+			t.Errorf("%q: got %+v, want %q", text, alerts, want)
+		}
+	}
+
+	// A `)` inside a class in the lookbehind is not the group's end.
+	rule, err = makeSubstitution(map[string]interface{}{
+		"extends": "substitution",
+		"name":    "N.Decimals",
+		"level":   "warning",
+		"message": "Use '%s' instead of '%s'.",
+		"scope":   "text",
+		"nonword": true,
+		"swap":    map[string]string{`(?<![\w.)\]])\.(\d+)`: "0.$1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]string{
+		"Take .5 of a tablet.": "Use '0.5' instead of '.5'.",
+	} {
+		alerts, rerr := rule.Run(nlp.NewBlock(text, text, "text"), &core.File{}, &core.Config{})
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if len(alerts) != 1 || alerts[0].Message != want {
+			t.Errorf("%q: got %+v, want %q", text, alerts, want)
+		}
 	}
 }
 
@@ -394,5 +476,41 @@ func TestKeepWrap(t *testing.T) {
 	}
 	if got := keepWrap("OAuth2", "oauth 2"); got != "OAuth2" {
 		t.Errorf("keepWrap with mismatched words = %q", got)
+	}
+}
+
+// Vale.Terms from a large vocabulary: enough terms are possible in a block
+// that the rule runs its joined pattern, which must match rather than fail.
+func TestLargeVocabularyTerms(t *testing.T) {
+	swap := map[string]string{`(?<!\w)ceph(?!\w)`: "Ceph"}
+	var text strings.Builder
+	for i := range 20000 {
+		swap[fmt.Sprintf(`(?<!\w)term%d(?!\w)`, i)] = fmt.Sprintf("term%d", i)
+		if i < 100 {
+			fmt.Fprintf(&text, "term%d ", i)
+		}
+	}
+	text.WriteString("and ceph")
+
+	rule, err := makeSubstitution(baseCheck{
+		"extends":    "substitution",
+		"name":       "Vale.Terms",
+		"level":      "error",
+		"message":    "Use '%s' instead of '%s'.",
+		"ignorecase": true,
+		"nonword":    true,
+		"swap":       swap,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	txt := text.String()
+	alerts, err := rule.Run(nlp.NewBlock(txt, txt, "text"), &core.File{}, &core.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || alerts[0].Match != "ceph" {
+		t.Fatalf("alerts = %+v; want one, on 'ceph'", alerts)
 	}
 }

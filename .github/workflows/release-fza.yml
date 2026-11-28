@@ -56,6 +56,28 @@ jobs:
           unzip -q dita-ot-3.6.zip
           echo "$PWD/dita-ot-3.6/bin" >> "$GITHUB_PATH"
 
+      # Every grammar is built against the fork's own grammars/shim.c, whose
+      # node operations upstream's published modules lack. The code tests and
+      # the end-to-end suite read the modules from grammars/dist.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      - name: Install binaryen
+        run: grammars/setup-binaryen.sh
+
+      - name: Build the grammars
+        run: grammars/build.sh
+        shell: bash
+
+      # The release publishes the modules this job tested, not a rebuild.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grammars
+          path: grammars/dist/*.wasm
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Build
         run: make build os=linux exe=vale
 
@@ -73,6 +95,16 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
+
+      # Each grammar module the test job built becomes the package `vale
+      # sync` installs, grammar-<name>.zip, attached by .goreleaser.fza.yml.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: grammars
+          path: grammars/dist
+
+      - name: Pack the grammars
+        run: grammars/pack.sh
 
       # The image's own GoReleaser predates cask install steps, so a pinned
       # one is installed on the runner and run inside the image instead.
