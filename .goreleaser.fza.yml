@@ -6,46 +6,18 @@ version: 2
 project_name: vale
 
 env:
-  - CGO_ENABLED=1
+  - CGO_ENABLED=0
 
-# Vale's parsers are cgo, so each target builds with the cross-compiler the
-# goreleaser-cross image carries for it. The version is the tag as written,
-# `v` included, which is what `vale --version` prints and what a consumer
-# pinning a tag compares against.
+# Nothing in Vale links C code since its grammars run as WebAssembly, so Go
+# cross-compiles every target on the runner. The version is the tag as
+# written, `v` included, which is what `vale --version` prints and what a
+# consumer pinning a tag compares against.
 builds:
-  - id: vale-darwin-amd64
+  - id: vale
     main: ./cmd/vale
     binary: vale
-    goos: [darwin]
-    goarch: [amd64]
-    env: [CC=o64-clang, CXX=o64-clang++]
-    flags: [-trimpath]
-    ldflags: ["-s -w -X main.version={{ .Tag }}"]
-
-  - id: vale-darwin-arm64
-    main: ./cmd/vale
-    binary: vale
-    goos: [darwin]
-    goarch: [arm64]
-    env: [CC=oa64-clang, CXX=oa64-clang++]
-    flags: [-trimpath]
-    ldflags: ["-s -w -X main.version={{ .Tag }}"]
-
-  - id: vale-linux-amd64
-    main: ./cmd/vale
-    binary: vale
-    goos: [linux]
-    goarch: [amd64]
-    env: [CC=x86_64-linux-gnu-gcc, CXX=x86_64-linux-gnu-g++]
-    flags: [-trimpath]
-    ldflags: ["-s -w -X main.version={{ .Tag }}"]
-
-  - id: vale-linux-arm64
-    main: ./cmd/vale
-    binary: vale
-    goos: [linux]
-    goarch: [arm64]
-    env: [CC=aarch64-linux-gnu-gcc, CXX=aarch64-linux-gnu-g++]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags: ["-s -w -X main.version={{ .Tag }}"]
 
