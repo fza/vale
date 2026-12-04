@@ -15,6 +15,9 @@ import (
 //go:embed testdata/literal/sample.php
 var phpLiteralSource string
 
+//go:embed testdata/literal/attribute.php
+var phpAttributeSource string
+
 //go:embed testdata/literal/sample.ts
 var tsLiteralSource string
 
@@ -133,8 +136,6 @@ func TestStructuralLiteralsAreNotProse(t *testing.T) {
 		name, ext, source, literal string
 	}{
 		{"php require path", ".php", phpLiteralSource, "bootstrap/autoload.php"},
-		{"php attribute argument", ".php", phpLiteralSource, "singleton"},
-		{"php named attribute argument", ".php", phpLiteralSource, "string"},
 		{"php array key", ".php", phpLiteralSource, "Content-Type"},
 		{"php subscript key", ".php", phpLiteralSource, "Accept"},
 		{"typescript directive", ".ts", tsLiteralSource, "use strict"},
@@ -159,6 +160,47 @@ func TestStructuralLiteralsAreNotProse(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An attribute's argument may be a sentence a person reads, so it is a
+// literal like any other, tagged `attribute` so a rule can leave it out.
+func TestPHPAttributeArgumentIsTaggedLiteral(t *testing.T) {
+	cases := []struct {
+		name, literal, scope string
+		line, column         int
+	}{
+		{"class attribute", "/api/orders", "literal.attribute.line", 4, 9},
+		{"property attribute, named", "string", "literal.attribute.line", 7, 20},
+		{"method attribute", "Lists the open orders.", "literal.attribute.line", 10, 15},
+		{"method attribute, named", "Shows one order.", "literal.attribute.line", 13, 21},
+		{"parameter attribute", "The number of the order.", "literal.attribute.line", 15, 23},
+		{"array value in an argument", "Write the header", "literal.attribute.line", 18, 28},
+		{"heredoc argument", "Starts the import.\nThen checks the log.\n", "literal.attribute.block", 20, 8},
+		{"property default, outside the attribute", "Import the orders", "literal.line", 8, 29},
+	}
+
+	comments := literalComments(t, ".php", phpAttributeSource)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			literal := mustFind(t, comments, tc.literal)
+
+			if literal.Scope != tc.scope {
+				t.Errorf("the literal should carry the attribute tag only inside an attribute, got %q", literal.Scope)
+			}
+			if literal.Line != tc.line {
+				t.Errorf("the literal should report its own line, got %d", literal.Line)
+			}
+			if column := sourceColumn(literal); column != tc.column {
+				t.Errorf("the first line should begin past the opening quote, got %d", column)
+			}
+		})
+	}
+
+	for _, text := range literalTexts(comments) {
+		if text == "format" {
+			t.Error("an array key inside an attribute is structural and should not be extracted")
+		}
 	}
 }
 

@@ -1,0 +1,7 @@
+extends: existence
+message: "'%s' in an attribute"
+level: error
+nonword: true
+scope: literal.attribute
+raw:
+  - 'ZQX'

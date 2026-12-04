@@ -30,7 +30,9 @@ Prebuilt archives for macOS and Linux (amd64, arm64) are attached to each
 - Code spans, fenced blocks, URLs and the name that opens a doc comment are masked, so rules do
   not read them as prose.
 - String literals in Go, PHP, TypeScript, JavaScript, Vue and Svelte are linted when a rule uses
-  the `literal` scope (`literal.line`, `literal.block`).
+  the `literal` scope (`literal.line`, `literal.block`). A string in a PHP attribute's arguments
+  also carries `attribute` (`literal.attribute.line`), so `scope: literal & ~attribute` leaves
+  it out.
 - These files are read as code, so only their comments are linted:
   - shell scripts: `.sh`, `.bash`, `.zsh`, `.ksh`
   - build files: `Makefile`, `makefile`, `GNUmakefile`, `.mk`, `.mak`, `.make`

@@ -136,6 +136,11 @@ func (qe *QueryEngine) run(meta, format string, q *tsw.Query, source []byte) []C
 			family := "text.comment"
 			if literal {
 				family = core.LiteralScope
+				if qe.lang.LiteralSection != nil {
+					if section := qe.lang.LiteralSection(c.Node); section != "" {
+						family += "." + section
+					}
+				}
 			}
 
 			scope := family + meta + ".line"

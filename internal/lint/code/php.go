@@ -30,7 +30,8 @@ func PHP() *Language {
   (nowdoc_body)
 ] @literal`, Type: ""},
 		},
-		SkipLiteral: phpStructuralLiteral,
+		SkipLiteral:    phpStructuralLiteral,
+		LiteralSection: phpLiteralSection,
 		LiteralText: map[string]bool{
 			"string_content":  true,
 			"escape_sequence": true,
@@ -46,11 +47,15 @@ func PHP() *Language {
 // phpStructuralLiteral reports whether a PHP string literal is one the
 // language reads rather than one a person does.
 //
-// Three positions hold a string no one reads aloud: an attribute's argument
-// (`#[Flow\Scope('singleton')]`, `#[ORM\Column(type: 'string')]`), an array
-// key, whether written in a literal or read through a subscript, and the path
-// an `include` or `require` loads. The position alone settles each, so they
-// never reach a rule.
+// Two positions hold a string no one reads aloud: an array key, whether
+// written in a literal or read through a subscript, and the path an `include`
+// or `require` loads. The position alone settles each, so they never reach a
+// rule.
+//
+// An attribute's argument is not one of them: `#[Summary('...')]` holds a
+// sentence a person reads as surely as `#[Flow\Scope('singleton')]` holds
+// configuration, and only the content tells them apart. It is kept and
+// tagged instead (see phpLiteralSection).
 func phpStructuralLiteral(node *tsw.Node) bool {
 	parent := node.Parent()
 	if parent == nil {
@@ -65,13 +70,18 @@ func phpStructuralLiteral(node *tsw.Node) bool {
 	case "include_expression", "include_once_expression", "require_expression", "require_once_expression":
 		return true
 	}
+	return false
+}
 
-	for ancestor := parent; ancestor != nil; ancestor = ancestor.Parent() {
+// phpLiteralSection tags a string inside an attribute's arguments, positional
+// or named, on whatever the attribute stands on, with `attribute`.
+func phpLiteralSection(node *tsw.Node) string {
+	for ancestor := node.Parent(); ancestor != nil; ancestor = ancestor.Parent() {
 		if ancestor.Type() == "attribute" {
-			return true
+			return "attribute"
 		}
 	}
-	return false
+	return ""
 }
 
 // isArrayKey reports whether node is the key of a `key => value` element.

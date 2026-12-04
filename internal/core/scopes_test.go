@@ -75,6 +75,8 @@ func TestLoadScopesNoDirectory(t *testing.T) {
 func TestLoadScopesRejects(t *testing.T) {
 	for _, tt := range []struct{ name, body, want string }{
 		{"reserved", "heading: doc(h1)\n", "a scope Vale defines"},
+		{"reserved literal family", "literal: doc(h1)\n", "a scope Vale defines"},
+		{"reserved literal section", "attribute: doc(h1)\n", "a scope Vale defines"},
 		{"bad name", "'my scope': doc(h1)\n", "not a scope name"},
 		{"empty", "methods: ''\n", "needs a scope"},
 		{"conflict", "methods: doc(h1)\n---\n", "already defined"},

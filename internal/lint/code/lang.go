@@ -50,6 +50,13 @@ type Language struct {
 	// exclude by pattern.
 	SkipLiteral func(node *tsw.Node) bool
 
+	// LiteralSection names a section a captured string literal's scope
+	// carries after `literal`, or "" for none. A PHP attribute's argument is
+	// `literal.attribute.line`: `scope: literal` still reads it, and a rule
+	// that must not see the configuration an attribute holds writes
+	// `literal & ~attribute`.
+	LiteralSection func(node *tsw.Node) string
+
 	// LiteralText names the node types inside a string literal that hold the
 	// literal's own text. Every other child is code interpolated into it --
 	// PHP's `{$order->id}`, a template literal's `${count}` -- and is masked

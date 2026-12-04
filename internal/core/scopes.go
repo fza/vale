@@ -14,10 +14,10 @@ import (
 // scope may not take one of them, or a rule could no longer say which it
 // meant.
 var reservedScopes = map[string]bool{
-	"alt": true, "blockquote": true, "caption": true, "cell": true,
+	"alt": true, "attribute": true, "blockquote": true, "caption": true, "cell": true,
 	"class": true, "code": true, "comment": true, "doc": true,
 	"emphasis": true, "figure": true, "header": true, "heading": true,
-	"in": true, "link": true, "list": true, "meta": true, "paragraph": true,
+	"in": true, "link": true, "list": true, "literal": true, "meta": true, "paragraph": true,
 	"raw": true, "sentence": true, "strong": true, "summary": true,
 	"table": true, "text": true, "quote": true,
 }

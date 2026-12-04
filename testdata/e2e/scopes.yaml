@@ -602,18 +602,32 @@ cases:
     about: "a PHP string literal is read under `literal` in every form: single-
       and double-quoted, heredoc and nowdoc. The code a double-quoted string or
       a heredoc interpolates is masked, so `{$ZQX}` and `$ZQX` report nothing,
-      while a nowdoc interpolates nothing and keeps `$ZQX` as its text. A
-      require path, an attribute's argument and an array key never reach a
-      rule"
+      while a nowdoc interpolates nothing and keeps `$ZQX` as its text. An
+      attribute's argument is a literal too, so `scope: literal.line` reads
+      it. A require path and an array key never reach a rule"
     args: test.php
     exit: 1
     want: |
       test.php:4:12:T.Prose:'ZQX' in prose
+      test.php:5:15:L.Line:'ZQX' in a one-line literal
       test.php:10:37:L.Line:'ZQX' in a one-line literal
       test.php:11:46:L.Line:'ZQX' in a one-line literal
       test.php:13:15:L.Block:'ZQX' in a raw literal
       test.php:14:22:L.Block:'ZQX' in a raw literal
       test.php:17:20:L.Line:'ZQX' in a one-line literal
+
+  - name: literal-attribute
+    about: "a PHP attribute's argument, positional or named, carries
+      `attribute` in its scope: `literal & ~attribute` reads every other
+      literal and leaves it out, `literal.attribute` reads it alone"
+    args: test.php
+    exit: 1
+    want: |
+      test.php:4:10:A.Attribute:'ZQX' in an attribute
+      test.php:7:22:A.Attribute:'ZQX' in an attribute
+      test.php:8:30:A.Other:'ZQX' in a literal outside an attribute
+      test.php:10:16:A.Attribute:'ZQX' in an attribute
+      test.php:12:17:A.Other:'ZQX' in a literal outside an attribute
 
   - name: literal-unasked-php
     dir: literal-unasked
